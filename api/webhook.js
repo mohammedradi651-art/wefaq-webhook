@@ -4,9 +4,6 @@
  * 
  * الرابط على Vercel:
  * https://alqahoum2.vercel.app/api/webhook
- * 
- * ويدعم تمرير معرف العميل ورقم العملية:
- * https://alqahoum2.vercel.app/api/webhook?userId=USER_UID&transid=TRANSID
  */
 
 const FIREBASE_CONFIG = {
@@ -102,7 +99,7 @@ async function patchFirestoreDoc(docPath, fieldsToUpdate) {
   }
 }
 
-// جلب قائمة معرفات جميع العملاء في حال البحث الطارئ
+// جلب قائمة معرفات جميع العملاء
 async function listAllUserIds() {
   try {
     const url = `${FIREBASE_CONFIG.baseUrl}/users?pageSize=100&key=${FIREBASE_CONFIG.apiKey}`;
@@ -116,8 +113,62 @@ async function listAllUserIds() {
   }
 }
 
+// دالة مطابقة عملية مع المعطيات بذكاء فائق
+function isTransactionMatch(item, transid, mobile) {
+  if (!item) return false;
+  const tStr = String(transid || '').trim();
+  const mStr = String(mobile || '').trim();
+
+  // 1. الفحص المباشر لأي من المعرفات
+  if (tStr) {
+    const itemId = String(item.id || '').trim();
+    const itemTransid = String(item.transid || '').trim();
+    const itemRcpt = String(item.rcpt || '').trim();
+    const itemTrxId = String(item.trxId || '').trim();
+
+    if (itemTransid === tStr || itemId === tStr || itemRcpt === tStr || itemTrxId === tStr) {
+      return true;
+    }
+  }
+
+  // 2. المطابقة عبر رقم الهاتف إن كانت العملية معلقة
+  if (mStr && (item.s === 'pending' || item.r === 'قيد الانتظار')) {
+    const itemPh = String(item.ph || item.phone || item.mobile || item.targetPhone || '').trim();
+    if (itemPh === mStr) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+// دالة البحث عن العميل والعملية في قاعدة البيانات
+async function findUserByTransaction(transid, mobile) {
+  // 1. فحص الفهرس السريع operations_index
+  if (transid) {
+    const opIndex = await getFirestoreDoc(`operations_index/${transid}`);
+    if (opIndex && opIndex.userId) {
+      return { uid: opIndex.userId, opData: opIndex };
+    }
+  }
+
+  // 2. فحص كشف العمليات الموحد لجميع العملاء
+  const userIds = await listAllUserIds();
+  for (const uid of userIds) {
+    const hist = await getFirestoreDoc(`users/${uid}/transactions/history`);
+    if (hist && Array.isArray(hist.list)) {
+      const found = hist.list.find(item => isTransactionMatch(item, transid, mobile));
+      if (found) {
+        return { uid, opData: found };
+      }
+    }
+  }
+
+  return { uid: null, opData: null };
+}
+
 // دالة تحديث مستند العمليات الموحد users/{uid}/transactions/history
-async function updateHistoryDoc(uid, transid, newStatus, providerMessage) {
+async function updateHistoryDoc(uid, transid, mobile, newStatus, providerMessage) {
   try {
     const historyDoc = await getFirestoreDoc(`users/${uid}/transactions/history`);
     if (!historyDoc || !Array.isArray(historyDoc.list)) return null;
@@ -129,8 +180,8 @@ async function updateHistoryDoc(uid, transid, newStatus, providerMessage) {
     const isFailed = newStatus === 'failed';
 
     const updatedList = historyDoc.list.map(item => {
-      const match = String(item.id || item.transid || item.trxId || item.rcpt || '') === String(transid);
-      if (match) {
+      // نحدث أول عملية متطابقة فقط
+      if (!matchedItem && isTransactionMatch(item, transid, mobile)) {
         modified = true;
         matchedItem = item;
         const msg = providerMessage || (isSuccess ? 'تم التسديد بنجاح' : 'رفض من المزود');
@@ -141,7 +192,8 @@ async function updateHistoryDoc(uid, transid, newStatus, providerMessage) {
           readiness: isSuccess ? 'جاهز' : 'غير جاهز',
           note: msg,
           notes: msg,
-          fail_reason: isFailed ? msg : null
+          fail_reason: isFailed ? msg : null,
+          refunded: isFailed ? true : item.refunded
         };
       }
       return item;
@@ -208,7 +260,8 @@ export default async function handler(req, res) {
     const payload = req.method === 'POST' ? (req.body || {}) : (req.query || {});
     const query = req.query || {};
 
-    let transid = String(payload.transid || query.transid || '').trim();
+    let transid = String(payload.transid || query.transid || payload.order_id || payload.id || '').trim();
+    let mobile = String(payload.mobile || query.mobile || payload.phone || '').trim();
     let status = String(payload.status || query.status || '').toLowerCase().trim();
     let readiness = String(payload.readiness || query.readiness || '').trim();
     let amount = Number(payload.amount || query.amount || 0);
@@ -224,39 +277,19 @@ export default async function handler(req, res) {
       targetUid = '';
     }
 
-    console.log(`[AlQahoum Webhook] Incoming callback for transid: ${transid}, status: ${status}, uid: ${targetUid}`);
+    console.log(`[AlQahoum Webhook] Incoming: transid=${transid}, mobile=${mobile}, status=${status}, uid=${targetUid}`);
 
-    if (!transid && !targetUid) {
-      return res.status(400).json({ success: false, message: 'رقم العملية transid مطلوب' });
+    // 2. العثور على حساب العميل وبيانات العملية إن لم يكن targetUid متوفراً
+    let matchedOpData = null;
+    if (!targetUid) {
+      const searchRes = await findUserByTransaction(transid, mobile);
+      targetUid = searchRes.uid;
+      matchedOpData = searchRes.opData;
     }
 
-    // 2. إذا لم يكن targetUid متوفراً، نبحث عنه عبر فهرس العمليات السريع operations_index/{transid}
-    if (!targetUid && transid) {
-      const opIndex = await getFirestoreDoc(`operations_index/${transid}`);
-      if (opIndex && opIndex.userId) {
-        targetUid = opIndex.userId;
-        if (amount <= 0 && opIndex.amount) amount = Number(opIndex.amount);
-        if (!serviceName || serviceName === 'عملية إلكترونية') serviceName = opIndex.service || serviceName;
-      }
-    }
-
-    // 3. إذا لم نجده في الفهرس السريع، نبحث في مستندات تاريخ عمليات المستخدمين
-    if (!targetUid && transid) {
-      const userIds = await listAllUserIds();
-      for (const uid of userIds) {
-        const hist = await getFirestoreDoc(`users/${uid}/transactions/history`);
-        if (hist && Array.isArray(hist.list)) {
-          const found = hist.list.find(item =>
-            String(item.id || item.transid || item.rcpt || '') === String(transid)
-          );
-          if (found) {
-            targetUid = uid;
-            if (amount <= 0 && found.a) amount = Number(found.a);
-            if (!serviceName || serviceName === 'عملية إلكترونية') serviceName = found.op || found.t || serviceName;
-            break;
-          }
-        }
-      }
+    if (!targetUid) {
+      console.warn(`[AlQahoum Webhook] Could not resolve user for transid=${transid}, mobile=${mobile}`);
+      return res.status(200).send('OK (User not found)');
     }
 
     const isSuccess = status === 'success' || status === 'completed' || readiness === 'جاهزة' || readiness === 'جاهز';
@@ -264,74 +297,70 @@ export default async function handler(req, res) {
     const newStatusStr = isSuccess ? 'completed' : (isFailed ? 'failed' : 'pending');
     const newReadinessStr = isSuccess ? 'جاهز' : (isFailed ? 'غير جاهز' : 'قيد الانتظار');
 
-    // 4. تحديث مستند history الموحد للعميل
-    let matchedHistoryItem = null;
-    if (targetUid && transid) {
-      matchedHistoryItem = await updateHistoryDoc(targetUid, transid, newStatusStr, message);
-    }
+    // 3. تحديث مستند history الموحد للعميل
+    const matchedHistoryItem = await updateHistoryDoc(targetUid, transid, mobile, newStatusStr, message);
+    const resolvedItem = matchedHistoryItem || matchedOpData;
 
-    // استخراج المبلغ من كشف العمليات إن لم يصل من المزود
-    if (amount <= 0 && matchedHistoryItem) {
-      amount = Number(matchedHistoryItem.a || matchedHistoryItem.amount || 0);
+    // استخراج المبلغ والخدمة من كشف العمليات إن لم يصلا من المزود
+    if (amount <= 0 && resolvedItem) {
+      amount = Number(resolvedItem.a || resolvedItem.amount || 0);
     }
+    if ((!serviceName || serviceName === 'عملية إلكترونية') && resolvedItem) {
+      serviceName = resolvedItem.op || resolvedItem.t || resolvedItem.service || serviceName;
+    }
+    const finalTransid = transid || resolvedItem?.transid || resolvedItem?.id || `${Date.now()}`;
 
     const nowIso = new Date().toISOString();
 
-    // 5. إنشاء وتحديث مستند خاص باسم "تحديثات عملياته" داخل العميل حسب طلب المستخدم
-    if (targetUid && transid) {
-      const updateData = {
-        transid: transid,
-        status: newStatusStr,
-        readiness: newReadinessStr,
-        amount: amount,
-        service: serviceName,
-        notes: message || (isSuccess ? 'تم تنفيذ العملية بنجاح' : (isFailed ? 'رفض من المزود' : 'قيد المعالجة')),
-        providerMessage: message || '',
-        updatedAt: nowIso,
-        refunded: isFailed
-      };
+    // 4. إنشاء وتحديث مستند خاص باسم "تحديثات عملياته" داخل حساب العميل
+    const updateData = {
+      transid: finalTransid,
+      status: newStatusStr,
+      readiness: newReadinessStr,
+      amount: amount,
+      service: serviceName,
+      notes: message || (isSuccess ? 'تم تنفيذ العملية بنجاح' : (isFailed ? 'رفض من المزود' : 'قيد المعالجة')),
+      providerMessage: message || '',
+      updatedAt: nowIso,
+      refunded: isFailed
+    };
 
-      // حفظ في المسارين (بالعربي وبالإنجليزي لضمان التوافق المطلق)
-      await patchFirestoreDoc(`users/${targetUid}/operations_updates/${transid}`, updateData);
-      await patchFirestoreDoc(`users/${targetUid}/تحديثات عملياته/${transid}`, updateData);
-    }
+    await patchFirestoreDoc(`users/${targetUid}/operations_updates/${finalTransid}`, updateData);
+    await patchFirestoreDoc(`users/${targetUid}/تحديثات عملياته/${finalTransid}`, updateData);
 
-    // 6. معالجة حالة النجاح
+    // 5. معالجة حالة النجاح
     if (isSuccess) {
-      if (targetUid) {
-        await sendCustomerAppNotification(
-          targetUid,
-          'اكتمال عملية سداد',
-          `تم اكتمال وتنفيذ عمليتك المعلقة بنجاح (الخدمة: ${serviceName} - رقم العملية: ${transid}).`,
-          'operation_success'
-        );
-      }
-
-      console.log(`[AlQahoum Webhook] Transaction ${transid} marked as SUCCESS.`);
+      await sendCustomerAppNotification(
+        targetUid,
+        'اكتمال عملية سداد',
+        `تم اكتمال وتنفيذ عمليتك المعلقة بنجاح (الخدمة: ${serviceName} - رقم: ${finalTransid}).`,
+        'operation_success'
+      );
+      console.log(`[AlQahoum Webhook] Transaction ${finalTransid} marked SUCCESS for user ${targetUid}`);
       return res.status(200).send('OK');
     }
 
-    // 7. معالجة حالة الفشل واسترجاع الرصيد للعميل
+    // 6. معالجة حالة الفشل واسترجاع الرصيد للعميل
     if (isFailed) {
-      if (targetUid && amount > 0) {
+      // إرجاع الرصيد فقط إن لم تكن المعاملة قد استرجعت مسبقاً
+      if (amount > 0 && !resolvedItem?.refunded) {
         const userDoc = await getFirestoreDoc(`users/${targetUid}`);
         if (userDoc) {
           const currentBalance = Number(userDoc.balance || 0);
           const newBalance = Number((currentBalance + amount).toFixed(2));
 
           await patchFirestoreDoc(`users/${targetUid}`, { balance: newBalance });
-          console.log(`[AlQahoum Webhook] Refunded ${amount} YER to user ${targetUid}. New balance: ${newBalance}`);
+          console.log(`[AlQahoum Webhook] Refunded ${amount} YER to ${targetUid}. New balance: ${newBalance}`);
         }
 
         await sendCustomerAppNotification(
           targetUid,
           'تعذر تنفيذ العملية واسترجاع الرصيد',
-          `تعذر تنفيذ عمليتك رقم ${transid} (الخدمة: ${serviceName}) - السبب: ${message || 'رفض من المزود'}. تم استرجاع مبلغ ${amount} ريال وإضافته إلى رصيدك.`,
+          `تعذر تنفيذ عمليتك رقم ${finalTransid} (${serviceName}) - السبب: ${message || 'رفض من المزود'}. تم استرجاع مبلغ ${amount} ريال وإضافته إلى رصيدك.`,
           'operation_failed'
         );
       }
-
-      console.log(`[AlQahoum Webhook] Transaction ${transid} marked as FAILED and REFUNDED.`);
+      console.log(`[AlQahoum Webhook] Transaction ${finalTransid} marked FAILED and REFUNDED for user ${targetUid}`);
       return res.status(200).send('OK');
     }
 
