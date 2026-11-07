@@ -154,15 +154,7 @@ function findTransactionIndex(list, transid, mobile) {
 
 // دالة البحث عن العميل والعملية في قاعدة البيانات
 async function findUserByTransaction(transid, mobile) {
-  // 1. فحص الفهرس السريع operations_index
-  if (transid) {
-    const opIndex = await getFirestoreDoc(`operations_index/${transid}`);
-    if (opIndex && opIndex.userId) {
-      return { uid: opIndex.userId, opData: opIndex };
-    }
-  }
-
-  // 2. فحص كشف العمليات الموحد لجميع العملاء
+  // فحص كشف العمليات الموحد لجميع العملاء
   const userIds = await listAllUserIds();
   for (const uid of userIds) {
     const hist = await getFirestoreDoc(`users/${uid}/transactions/history`);
