@@ -280,6 +280,32 @@ export default async function handler(req, res) {
       targetUid = '';
     }
 
+    // إذا لم تتوفر حالة صريحة في الطلب، نستعلم عن الحالة من ستار موبايل مباشرة
+    if ((!status && !readiness) && transid) {
+      try {
+        const starRes = await fetch('https://star26.vercel.app/api/telecom', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            apiKey: 'star_27cwiz9sw1ehc7t38svv9am',
+            action: 'status',
+            transid: transid
+          })
+        });
+        if (starRes.ok) {
+          const starData = await starRes.json();
+          if (starData) {
+            status = String(starData.status || (starData.resultCode === '0' ? 'success' : (starData.resultCode === '-1' ? 'failed' : 'pending'))).toLowerCase();
+            readiness = String(starData.readiness || (starData.resultCode === '0' ? 'جاهز' : (starData.resultCode === '-1' ? 'فاشلة' : 'قيد الانتظار')));
+            if (!amount && starData.amount) amount = Number(starData.amount);
+            if (!serviceName || serviceName === 'عملية إلكترونية') serviceName = starData.service || serviceName;
+          }
+        }
+      } catch (e) {
+        console.warn('Error querying Star Mobile status in webhook:', e);
+      }
+    }
+
     console.log(`[AlQahoum Webhook] Incoming: transid=${transid}, mobile=${mobile}, status=${status}, uid=${targetUid}`);
 
     // 2. العثور على حساب العميل وبيانات العملية إن لم يكن targetUid متوفراً
