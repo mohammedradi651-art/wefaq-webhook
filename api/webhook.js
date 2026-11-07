@@ -326,7 +326,7 @@ export default async function handler(req, res) {
     const newStatusStr = isSuccess ? 'completed' : (isFailed ? 'failed' : 'pending');
     const newReadinessStr = isSuccess ? 'جاهز' : (isFailed ? 'غير جاهز' : 'قيد الانتظار');
 
-    // 3. تحديث مستند history الموحد للعميل
+    // 3. تحديث مستند history الموحد للعميل فقط (تغيير الحالة من قيد الانتظار إلى جاهز أو غير جاهز مع الملاحظة)
     const matchedHistoryItem = await updateHistoryDoc(targetUid, transid, mobile, newStatusStr, message);
     const resolvedItem = matchedHistoryItem || matchedOpData;
 
@@ -339,25 +339,7 @@ export default async function handler(req, res) {
     }
     const finalTransid = transid || resolvedItem?.transid || resolvedItem?.id || `${Date.now()}`;
 
-    const nowIso = new Date().toISOString();
-
-    // 4. إنشاء وتحديث مستند خاص باسم "تحديثات عملياته" داخل حساب العميل
-    const updateData = {
-      transid: finalTransid,
-      status: newStatusStr,
-      readiness: newReadinessStr,
-      amount: amount,
-      service: serviceName,
-      notes: message || (isSuccess ? 'تم تنفيذ العملية بنجاح' : (isFailed ? 'رفض من المزود' : 'قيد المعالجة')),
-      providerMessage: message || '',
-      updatedAt: nowIso,
-      refunded: isFailed
-    };
-
-    await patchFirestoreDoc(`users/${targetUid}/operations_updates/${finalTransid}`, updateData);
-    await patchFirestoreDoc(`users/${targetUid}/تحديثات عملياته/${finalTransid}`, updateData);
-
-    // 5. معالجة حالة النجاح
+    // 4. معالجة حالة النجاح
     if (isSuccess) {
       await sendCustomerAppNotification(
         targetUid,
