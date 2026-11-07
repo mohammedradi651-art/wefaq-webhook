@@ -113,33 +113,43 @@ async function listAllUserIds() {
   }
 }
 
-// دالة مطابقة عملية مع المعطيات بذكاء فائق
-function isTransactionMatch(item, transid, mobile) {
-  if (!item) return false;
+// دالة العثور على موقع العملية في مصفوفة كشف العمليات (من الأحدث للأقدم)
+function findTransactionIndex(list, transid, mobile) {
+  if (!Array.isArray(list)) return -1;
   const tStr = String(transid || '').trim();
   const mStr = String(mobile || '').trim();
 
-  // 1. الفحص المباشر لأي من المعرفات
+  // 1. أولاً: البحث الدقيق برقم العملية transid
   if (tStr) {
-    const itemId = String(item.id || '').trim();
-    const itemTransid = String(item.transid || '').trim();
-    const itemRcpt = String(item.rcpt || '').trim();
-    const itemTrxId = String(item.trxId || '').trim();
+    for (let i = list.length - 1; i >= 0; i--) {
+      const item = list[i];
+      if (!item) continue;
+      const itemTransid = String(item.transid || '').trim();
+      const itemId = String(item.id || '').trim();
+      const itemRcpt = String(item.rcpt || '').trim();
+      const itemTrxId = String(item.trxId || '').trim();
 
-    if (itemTransid === tStr || itemId === tStr || itemRcpt === tStr || itemTrxId === tStr) {
-      return true;
+      if (itemTransid === tStr || itemId === tStr || itemRcpt === tStr || itemTrxId === tStr) {
+        return i;
+      }
     }
   }
 
-  // 2. المطابقة عبر رقم الهاتف إن كانت العملية معلقة
-  if (mStr && (item.s === 'pending' || item.r === 'قيد الانتظار')) {
-    const itemPh = String(item.ph || item.phone || item.mobile || item.targetPhone || '').trim();
-    if (itemPh === mStr) {
-      return true;
+  // 2. ثانياً: إذا لم يتوفر transid أو لم نجد أي تطابق، نبحث بأحدث عملية معلقة لنفس رقم الهاتف
+  if (mStr) {
+    for (let i = list.length - 1; i >= 0; i--) {
+      const item = list[i];
+      if (!item) continue;
+      if (item.s === 'pending' || item.r === 'قيد الانتظار') {
+        const itemPh = String(item.ph || item.phone || item.mobile || item.targetPhone || '').trim();
+        if (itemPh === mStr) {
+          return i;
+        }
+      }
     }
   }
 
-  return false;
+  return -1;
 }
 
 // دالة البحث عن العميل والعملية في قاعدة البيانات
@@ -157,9 +167,9 @@ async function findUserByTransaction(transid, mobile) {
   for (const uid of userIds) {
     const hist = await getFirestoreDoc(`users/${uid}/transactions/history`);
     if (hist && Array.isArray(hist.list)) {
-      const found = hist.list.find(item => isTransactionMatch(item, transid, mobile));
-      if (found) {
-        return { uid, opData: found };
+      const idx = findTransactionIndex(hist.list, transid, mobile);
+      if (idx !== -1) {
+        return { uid, opData: hist.list[idx] };
       }
     }
   }
@@ -173,40 +183,33 @@ async function updateHistoryDoc(uid, transid, mobile, newStatus, providerMessage
     const historyDoc = await getFirestoreDoc(`users/${uid}/transactions/history`);
     if (!historyDoc || !Array.isArray(historyDoc.list)) return null;
 
-    let modified = false;
-    let matchedItem = null;
+    const idx = findTransactionIndex(historyDoc.list, transid, mobile);
+    if (idx === -1) return null;
 
     const isSuccess = newStatus === 'completed' || newStatus === 'success';
     const isFailed = newStatus === 'failed';
+    const msg = providerMessage || (isSuccess ? 'تم التسديد بنجاح' : 'رفض من المزود');
 
-    const updatedList = historyDoc.list.map(item => {
-      // نحدث أول عملية متطابقة فقط
-      if (!matchedItem && isTransactionMatch(item, transid, mobile)) {
-        modified = true;
-        matchedItem = item;
-        const msg = providerMessage || (isSuccess ? 'تم التسديد بنجاح' : 'رفض من المزود');
-        return {
-          ...item,
-          s: isSuccess ? 'completed' : 'failed',
-          r: isSuccess ? 'جاهز' : 'غير جاهز',
-          readiness: isSuccess ? 'جاهز' : 'غير جاهز',
-          note: msg,
-          notes: msg,
-          fail_reason: isFailed ? msg : null,
-          refunded: isFailed ? true : item.refunded
-        };
-      }
-      return item;
+    const updatedList = [...historyDoc.list];
+    const targetItem = updatedList[idx];
+
+    updatedList[idx] = {
+      ...targetItem,
+      s: isSuccess ? 'completed' : 'failed',
+      r: isSuccess ? 'جاهز' : 'غير جاهز',
+      readiness: isSuccess ? 'جاهز' : 'غير جاهز',
+      note: msg,
+      notes: msg,
+      fail_reason: isFailed ? msg : null,
+      refunded: isFailed ? true : targetItem.refunded
+    };
+
+    await patchFirestoreDoc(`users/${uid}/transactions/history`, {
+      list: updatedList,
+      lastUpdated: new Date().toISOString()
     });
 
-    if (modified) {
-      await patchFirestoreDoc(`users/${uid}/transactions/history`, {
-        list: updatedList,
-        lastUpdated: new Date().toISOString()
-      });
-    }
-
-    return matchedItem;
+    return updatedList[idx];
   } catch (e) {
     console.warn('Could not update history doc:', e);
     return null;
