@@ -6,11 +6,155 @@
  * https://alqahoum2.vercel.app/api/webhook
  */
 
+import crypto from 'crypto';
+
 const FIREBASE_CONFIG = {
   projectId: 'al-qahoum',
   apiKey: 'AIzaSyDGni5MZHZTzmenWIL5qJQf-eJym86l6ec',
   baseUrl: 'https://firestore.googleapis.com/v1/projects/al-qahoum/databases/(default)/documents'
 };
+
+// إعدادات ومفاتيح إرسال الإشعارات السحابية الرسمية FCM V1 (لإيقاظ أجهزة أندرويد حتى لو كان التطبيق مغلقاً وبـ 0 قراءة فايربيس)
+const FCM_CONFIG = {
+  projectId: 'al-qahoum',
+  clientEmail: 'firebase-adminsdk-fbsvc@al-qahoum.iam.gserviceaccount.com',
+  privateKey: `-----BEGIN PRIVATE KEY-----
+MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDJKHCp23QDNxgJ
+yY47GZQK4ypcyZQ0HFk05FwvqSxbU3oS+ozsNLjsGKMOjeAEKA4cgjtGCg0IJTjC
+MflDck4QkyfT0N6X0A+PLKarFUQqJ4cy0+csVQ9bNNvESvufikgcmP64JSzsnx6Z
+KE/aH4+TjlL0t0r8urLlN0usrM7GzjpuuMAYFXVuLTDptCW9iAXwuzamb+mIqnER
+enizLYQZPvid3oFtUDNPUJUyjLCvmb3d38gaemkxhsEWQ0HeT8D+3p96NJv5/nt1
+DWUmXxwL5lIN44f+m7wIzz8t0Uw6syXvSRGfzNymz+e3+PrWPoEAjhfLz2U43VO6
+wTKP23vfAgMBAAECggEAL5AoU4FYRQpZ3LaTstWxc4GTGq1vJYMudJsqUPqnSlDK
+pIIpoBA3SVvp8h8JwPHXpFYGveDShAKJESHP1mrImpKw8ByLBUpk422jWwCERZNj
+HFmOZ6UVJHOzIw63wFlqA5kJYXEo1iopif1GJEUiJbmZU9OjH27lrd0NP578pXTi
+QYH8mOhgLcr4+TNXlWmOlbbN52sjwFJrJ8xrlYtMm2iXd/p/wBkTdvqhgvYEqgF4
+2aCqbVSi4lOf7iFHF7i0ykou5l07un6MYMMg1ceoxofYonC2pOk0n+r6J93a8FW3
+mcbwCBhHCf/x7dUm++gfN8Nj8Pzo0yhMO+IS+kY3wQKBgQDyLJQgzvsFCMOWwZZ7
+ESCVrcr6pAxyfOCim3QTyBhmTkda2nuBcR6uQedvCRtMX2rylruD5w1oatN5w6tt
+bYAaYD9uF1DWapzADhOTYACR5fucB3oCOEBUh5dLq4njZMW7Kz0JTg0jCN0UrBGj
+xgjLvF1pmXz0XE7pE+TFap6RbQKBgQDUpGb/2VfggDCHMD0byuo2yFWLNFQ2wfB5
+DAmCn18Xmj7N/kyJZFMHwsUgYvERUHpYHNMNHzhmB7/L/EVGFZ80YZRV/Ib1aFsk
+e7vO/AT090DDVfO/ThdQnznmPuAkzTGdQq71s0e8OP4gImL3GGsuueeIdS66FC2u
+6Twhm8S++wKBgBVsyDYW2bJaUiN2QP/mRgG3/GssNEW0spLwOda+Lxpt9nYdOiv7
+fAFipzz1i0q4blfD6hcDS/Ze7RKqsvHdbCXpOfNdcLNnfzKmjCjPp31A4X+uUab8
+nwRbcpEpPeu2MKAcdSvrkdH1qMl5Z54bmQ+dPI5pG9rqh7irH+QvSJQJAoGBAM7p
+hpwwxjTbJ910UBIqOgvClpLVAZki0DdJQjvLjoFuAuz5JUqPx8eGe8DO5hpeAB6b
+NbbQCVYm9jesq0/OHFOhG/Erv7sup3lxuUdorf4cVfV9PqiJeWBm/7UOu5az4DJR
+P+QvZn89yfJE453jMfCOz0BWHnjMx8Mqiut9Ik5fAoGBANWNqCXAob1pUnh9jc7K
+BoJ1d/5pHw0G3FHpz05AyphQy8gn1Kt+hsVXIxsV0r88amKHtvIJ0klaU7tZnRqp
+KiL8mOmR2G1vOFdwUi+uyTsHgvVMCcAJ3+vZJyo0mhl4xIfhgVR0BKLEG7iVoq4Y
+3+Igewc3NgGCdTuVeCmhDhsO
+-----END PRIVATE KEY-----`
+};
+
+let cachedFcmToken = null;
+let cachedFcmTokenExpiry = 0;
+
+// توليد توكن الوصول الآمن Google OAuth2 لسيرفرات FCM V1
+async function getFcmAccessToken() {
+  const now = Math.floor(Date.now() / 1000);
+  if (cachedFcmToken && now < (cachedFcmTokenExpiry - 300)) {
+    return cachedFcmToken;
+  }
+
+  const header = { alg: 'RS256', typ: 'JWT' };
+  const claim = {
+    iss: FCM_CONFIG.clientEmail,
+    scope: 'https://www.googleapis.com/auth/firebase.messaging',
+    aud: 'https://oauth2.googleapis.com/token',
+    exp: now + 3600,
+    iat: now
+  };
+
+  const b64url = (str) => Buffer.from(typeof str === 'string' ? str : JSON.stringify(str)).toString('base64url');
+  const data = `${b64url(header)}.${b64url(claim)}`;
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(data);
+  const jwt = `${data}.${signer.sign(FCM_CONFIG.privateKey, 'base64url')}`;
+
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion: jwt
+    })
+  });
+
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error(`Failed to get OAuth token: ${res.status} ${txt}`);
+  }
+
+  const tokenData = await res.json();
+  cachedFcmToken = tokenData.access_token;
+  cachedFcmTokenExpiry = now + (tokenData.expires_in || 3600);
+  return cachedFcmToken;
+}
+
+// دالة إرسال إشعار سحابي رسمي FCM V1 لهاتف العميل لإيقاظ الهاتف حتى لو كان التطبيق مغلقاً تماماً
+async function sendFcmPushToUser(fcmToken, { title, body, transid, type = 'operation_status' }) {
+  if (!fcmToken || typeof fcmToken !== 'string' || fcmToken.trim().length < 10) return false;
+  try {
+    const accessToken = await getFcmAccessToken();
+    const sendUrl = `https://fcm.googleapis.com/v1/projects/${FCM_CONFIG.projectId}/messages:send`;
+
+    const tag = `alqahoum_tx_${transid || Date.now()}`;
+    const payload = {
+      message: {
+        token: fcmToken.trim(),
+        notification: {
+          title: title.trim(),
+          body: body.trim()
+        },
+        android: {
+          priority: 'HIGH',
+          notification: {
+            channel_id: 'alqahoum_notifications_channel',
+            tag: tag,
+            icon: 'ic_notification',
+            sound: 'default',
+            notification_priority: 'PRIORITY_MAX',
+            default_sound: true,
+            default_vibrate_timings: true,
+            visibility: 'PUBLIC',
+            click_action: 'FLUTTER_NOTIFICATION_CLICK'
+          }
+        },
+        data: {
+          title: title.trim(),
+          body: body.trim(),
+          type: type || 'operation_status',
+          transid: String(transid || ''),
+          tag: tag,
+          click_action: 'FLUTTER_NOTIFICATION_CLICK'
+        }
+      }
+    };
+
+    const res = await fetch(sendUrl, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${accessToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(payload)
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      console.warn(`[FCM V1 Push Error] status=${res.status}:`, errText);
+      return false;
+    }
+    const resData = await res.json();
+    console.log(`[FCM V1 Push Success] msg=${resData.name} to device token`);
+    return true;
+  } catch (e) {
+    console.warn('[FCM V1 Push Exception]:', e);
+    return false;
+  }
+}
 
 // تحويل القيم إلى بنية Firestore REST API
 function toFirestoreValue(val) {
@@ -208,9 +352,10 @@ async function updateHistoryDoc(uid, transid, mobile, newStatus, providerMessage
   }
 }
 
-// دالة إرسال إشعار داخلي لتطبيق العميل
-async function sendCustomerAppNotification(uid, title, body, type = 'info') {
+// دالة إرسال إشعار للعميل (داخل التطبيق + إشعار سحابي خارجي للنظام FCM بـ 0 قراءة فايربيس)
+async function sendCustomerAppNotification(uid, title, body, type = 'info', transid = '', fcmToken = null) {
   try {
+    // 1. تحديث مستند الإشعارات داخل التطبيق users/{uid}/notifications/{uid}
     const notifPath = `users/${uid}/notifications/${uid}`;
     const existingNotif = await getFirestoreDoc(notifPath);
     const notifList = Array.isArray(existingNotif?.notifications) ? existingNotif.notifications : [];
@@ -220,6 +365,7 @@ async function sendCustomerAppNotification(uid, title, body, type = 'info') {
       title: title.trim(),
       body: body.trim(),
       type: type,
+      transid: String(transid || ''),
       isRead: false,
       createdAt: new Date().toISOString()
     };
@@ -235,8 +381,24 @@ async function sendCustomerAppNotification(uid, title, body, type = 'info') {
       unreadCount: unreadCount,
       updatedAt: new Date().toISOString()
     });
+
+    // 2. إرسال إشعار سحابي رسمي FCM V1 يظهر في شريط إشعارات أندرويد حتى لو كان التطبيق مغلقاً تماماً (0 قراءة فايربيس)
+    let token = fcmToken;
+    if (!token) {
+      const userDoc = await getFirestoreDoc(`users/${uid}`);
+      token = userDoc?.fcmToken || null;
+    }
+
+    if (token) {
+      await sendFcmPushToUser(token, {
+        title,
+        body,
+        transid,
+        type
+      });
+    }
   } catch (e) {
-    console.warn('Could not send in-app notification:', e);
+    console.warn('Could not send app notification:', e);
   }
 }
 
@@ -316,7 +478,6 @@ export default async function handler(req, res) {
     const isSuccess = status === 'success' || status === 'completed' || readiness === 'جاهزة' || readiness === 'جاهز';
     const isFailed = status === 'failed' || status === 'ban' || status === 'error' || readiness === 'فاشلة' || readiness === 'غير جاهز';
     const newStatusStr = isSuccess ? 'completed' : (isFailed ? 'failed' : 'pending');
-    const newReadinessStr = isSuccess ? 'جاهز' : (isFailed ? 'غير جاهز' : 'قيد الانتظار');
 
     // 3. تحديث مستند history الموحد للعميل فقط (تغيير الحالة من قيد الانتظار إلى جاهز أو غير جاهز مع الملاحظة)
     const matchedHistoryItem = await updateHistoryDoc(targetUid, transid, mobile, newStatusStr, message);
@@ -331,39 +492,59 @@ export default async function handler(req, res) {
     }
     const finalTransid = transid || resolvedItem?.transid || resolvedItem?.id || `${Date.now()}`;
 
+    // حساب عمر العملية: العمليات التي تكتمل فورياً خلال الـ 25 ثانية الأولى على شاشة التطبيق لا نرسل لها إشعاراً
+    // بينما العمليات المتأخرة أو المعلقة أو التي تحدث أثناء إغلاق التطبيق يتم إرسال إشعار سحابي لها فوراً
+    const txCreatedAt = resolvedItem?.d || resolvedItem?.createdAt;
+    const txDateMs = txCreatedAt ? new Date(txCreatedAt).getTime() : 0;
+    const elapsedSeconds = txDateMs > 0 ? (Date.now() - txDateMs) / 1000 : 9999;
+    
+    // إذا كانت العملية قد أُغلقت بالفعل على شاشة المستخدم مسبقاً (ليست قيد الانتظار قبل هذا الويب هوك)
+    const wasAlreadyDoneOnScreen = matchedOpData && (matchedOpData.s === 'completed' || matchedOpData.s === 'failed');
+    const isImmediateOnScreen = elapsedSeconds <= 25 && wasAlreadyDoneOnScreen;
+    const shouldSendNotification = !isImmediateOnScreen;
+
     // 4. معالجة حالة النجاح
     if (isSuccess) {
-      await sendCustomerAppNotification(
-        targetUid,
-        'اكتمال عملية سداد',
-        `تم اكتمال وتنفيذ عمليتك المعلقة بنجاح (الخدمة: ${serviceName} - رقم: ${finalTransid}).`,
-        'operation_success'
-      );
-      console.log(`[AlQahoum Webhook] Transaction ${finalTransid} marked SUCCESS for user ${targetUid}`);
+      if (shouldSendNotification) {
+        await sendCustomerAppNotification(
+          targetUid,
+          'اكتمال عملية سداد',
+          `تم اكتمال وتنفيذ عمليتك المعلقة بنجاح (الخدمة: ${serviceName} - رقم: ${finalTransid}).`,
+          'operation_success',
+          finalTransid
+        );
+      }
+      console.log(`[AlQahoum Webhook] Transaction ${finalTransid} marked SUCCESS for user ${targetUid} (notified: ${shouldSendNotification})`);
       return res.status(200).send('OK');
     }
 
-    // 6. معالجة حالة الفشل واسترجاع الرصيد للعميل
+    // 5. معالجة حالة الفشل واسترجاع الرصيد للعميل
     if (isFailed) {
+      let userFcmToken = null;
       // إرجاع الرصيد فقط إن لم تكن المعاملة قد استرجعت مسبقاً
       if (amount > 0 && !resolvedItem?.refunded) {
         const userDoc = await getFirestoreDoc(`users/${targetUid}`);
         if (userDoc) {
+          userFcmToken = userDoc.fcmToken || null;
           const currentBalance = Number(userDoc.balance || 0);
           const newBalance = Number((currentBalance + amount).toFixed(2));
 
           await patchFirestoreDoc(`users/${targetUid}`, { balance: newBalance });
           console.log(`[AlQahoum Webhook] Refunded ${amount} YER to ${targetUid}. New balance: ${newBalance}`);
         }
+      }
 
+      if (shouldSendNotification) {
         await sendCustomerAppNotification(
           targetUid,
           'تعذر تنفيذ العملية واسترجاع الرصيد',
           `تعذر تنفيذ عمليتك رقم ${finalTransid} (${serviceName}) - السبب: ${message || 'رفض من المزود'}. تم استرجاع مبلغ ${amount} ريال وإضافته إلى رصيدك.`,
-          'operation_failed'
+          'operation_failed',
+          finalTransid,
+          userFcmToken
         );
       }
-      console.log(`[AlQahoum Webhook] Transaction ${finalTransid} marked FAILED and REFUNDED for user ${targetUid}`);
+      console.log(`[AlQahoum Webhook] Transaction ${finalTransid} marked FAILED and REFUNDED for user ${targetUid} (notified: ${shouldSendNotification})`);
       return res.status(200).send('OK');
     }
 
