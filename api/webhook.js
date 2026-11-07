@@ -324,7 +324,7 @@ async function updateHistoryDoc(uid, transid, mobile, newStatus, providerMessage
 
     const isSuccess = newStatus === 'completed' || newStatus === 'success';
     const isFailed = newStatus === 'failed';
-    const msg = providerMessage || (isSuccess ? 'تم التسديد بنجاح' : 'رفض من المزود');
+    const msg = isSuccess ? 'تم تسديد المبلغ بنجاح !' : (providerMessage || 'رفض من المزود');
 
     const updatedList = [...historyDoc.list];
     const targetItem = updatedList[idx];
