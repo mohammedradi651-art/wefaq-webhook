@@ -417,11 +417,18 @@ function findTransactionIndex(list, transid, mobile) {
   const tStr = String(transid || '').trim();
   const mStr = String(mobile || '').trim();
 
-  // 1. أولاً: البحث الدقيق برقم العملية transid
+  // 1. أولاً: البحث الدقيق برقم العملية transid (مع استبعاد تام لعمليات التغذية والإيداع)
   if (tStr) {
     for (let i = list.length - 1; i >= 0; i--) {
       const item = list[i];
       if (!item) continue;
+
+      const sName = String(item.t || item.op || item.service || '').trim();
+      const itemCat = String(item.cat || item.category || item.type || '').trim();
+      if (sName.includes('تغذية') || sName.includes('إيداع') || itemCat.includes('إيداع') || itemCat.includes('deposit')) {
+        continue;
+      }
+
       const itemTransid = String(item.transid || '').trim();
       const itemId = String(item.id || '').trim();
       const itemRcpt = String(item.rcpt || '').trim();
@@ -438,6 +445,13 @@ function findTransactionIndex(list, transid, mobile) {
     for (let i = list.length - 1; i >= 0; i--) {
       const item = list[i];
       if (!item) continue;
+
+      const sName = String(item.t || item.op || item.service || '').trim();
+      const itemCat = String(item.cat || item.category || item.type || '').trim();
+      if (sName.includes('تغذية') || sName.includes('إيداع') || itemCat.includes('إيداع') || itemCat.includes('deposit')) {
+        continue;
+      }
+
       if (item.s === 'pending' || item.r === 'قيد الانتظار') {
         const itemPh = String(item.ph || item.phone || item.mobile || item.targetPhone || '').trim();
         if (itemPh === mStr) {
@@ -482,6 +496,13 @@ async function updateHistoryDoc(uid, transid, mobile, newStatus, providerMessage
 
     const updatedList = [...historyDoc.list];
     const targetItem = updatedList[idx];
+
+    // حظر تعديل عمليات التغذية والإيداع من الويب هوك إطلاقاً
+    const itemServiceName = String(targetItem.t || targetItem.op || targetItem.service || '');
+    const itemCat = String(targetItem.cat || targetItem.type || '');
+    if (itemServiceName.includes('تغذية') || itemServiceName.includes('إيداع') || itemCat.includes('إيداع') || itemCat.includes('deposit')) {
+      return null;
+    }
 
     updatedList[idx] = {
       ...targetItem,
@@ -621,6 +642,13 @@ export default async function handler(req, res) {
     const message = String(payload.message || query.message || payload.providerMessage || '').trim();
     let serviceName = String(payload.service || query.service || payload.op || 'عملية إلكترونية').trim();
 
+    // حظر واستبعاد عمليات الإيداع وتغذية الحساب تماماً من الويب هوك (تعتمد حصرياً وبشكل يدوي من تطبيق الإدارة)
+    if (serviceName.includes('تغذية') || serviceName.includes('إيداع') || serviceName.includes('deposit') ||
+        String(payload.t || query.t || '').includes('تغذية') || String(payload.t || query.t || '').includes('إيداع')) {
+      console.log(`[AlQahoum Webhook] Deposit request ignored (${serviceName}) - strictly handled by Admin App.`);
+      return res.status(200).send('OK (Deposit handled by admin)');
+    }
+
     // استخراج معرّف العميل إذا تم تمريره في الرابط أو في البودي
     let targetUid = String(query.userId || payload.userId || query.uid || payload.uid || '').trim();
 
@@ -671,6 +699,15 @@ export default async function handler(req, res) {
       return res.status(200).send('OK (User not found)');
     }
 
+    if (matchedOpData) {
+      const s = String(matchedOpData.t || matchedOpData.op || matchedOpData.service || '');
+      const c = String(matchedOpData.cat || matchedOpData.type || '');
+      if (s.includes('تغذية') || s.includes('إيداع') || c.includes('إيداع') || c.includes('deposit')) {
+        console.log(`[AlQahoum Webhook] Matched item is a deposit (${s}) - strictly handled by Admin App.`);
+        return res.status(200).send('OK (Deposit handled by admin)');
+      }
+    }
+
     const isSuccess = status === 'success' || status === 'completed' || readiness === 'جاهزة' || readiness === 'جاهز';
     const isFailed = status === 'failed' || status === 'ban' || status === 'error' || readiness === 'فاشلة' || readiness === 'غير جاهز';
     const newStatusStr = isSuccess ? 'completed' : (isFailed ? 'failed' : 'pending');
@@ -701,6 +738,9 @@ export default async function handler(req, res) {
 
     // 4. معالجة حالة النجاح
     if (isSuccess) {
+      if (serviceName.includes('تغذية') || serviceName.includes('إيداع') || serviceName.includes('deposit')) {
+        return res.status(200).send('OK (Deposit ignored in success notification)');
+      }
       if (shouldSendNotification) {
         await sendCustomerAppNotification(
           targetUid,
