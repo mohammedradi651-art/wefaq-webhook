@@ -571,12 +571,12 @@ export default async function handler(req, res) {
     const payload = req.method === 'POST' ? (req.body || {}) : (req.query || {});
     const query = req.query || {};
 
-    // توجيه التنبيهات الفورية المباشرة للإدارة (دعم فني / إيداعات)
+    // توجيه التنبيهات الفورية المباشرة للإدارة (دعم فني / إيداعات / شبكات)
     const action = String(payload.action || query.action || '').trim();
-    if (action === 'admin_alert' || action === 'admin_support_message' || action === 'admin_deposit_alert') {
+    if (action === 'admin_alert' || action === 'admin_support_message' || action === 'admin_deposit_alert' || action === 'admin_network_alert') {
       const alertTitle = String(payload.title || query.title || 'تنبيه إداري جديد').trim();
       const alertBody = String(payload.body || query.body || '').trim();
-      const alertType = action === 'admin_deposit_alert' ? 'deposit_alert' : 'support_message';
+      const alertType = action === 'admin_deposit_alert' ? 'deposit_alert' : (action === 'admin_network_alert' ? 'network_alert' : 'support_message');
       await sendFcmPushToAdmin({
         title: alertTitle,
         body: alertBody,
