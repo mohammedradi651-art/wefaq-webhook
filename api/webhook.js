@@ -156,6 +156,160 @@ async function sendFcmPushToUser(fcmToken, { title, body, transid, type = 'opera
   }
 }
 
+// دالة إرسال إشعار سحابي رسمي لإدارة التطبيق لإيقاظ الهاتف حتى لو كان التطبيق مغلقاً تماماً
+async function sendFcmPushToAdmin({ title, body, type = 'admin_alert', data = {} }) {
+  try {
+    const accessToken = await getFcmAccessToken();
+    const sendUrl = `https://fcm.googleapis.com/v1/projects/${FCM_CONFIG.projectId}/messages:send`;
+    const tag = `admin_alert_${Date.now()}`;
+
+    // 1. إرسال إلى قناة المشتركين الإدارية topic: admin_alerts
+    const topicPayload = {
+      message: {
+        topic: 'admin_alerts',
+        notification: {
+          title: title.trim(),
+          body: body.trim()
+        },
+        android: {
+          priority: 'HIGH',
+          notification: {
+            channel_id: 'alqahoum_admin_alerts_channel',
+            tag: tag,
+            icon: 'ic_launcher',
+            sound: 'default',
+            notification_priority: 'PRIORITY_MAX',
+            default_sound: true,
+            default_vibrate_timings: true,
+            visibility: 'PUBLIC',
+            click_action: 'FLUTTER_NOTIFICATION_CLICK'
+          }
+        },
+        data: {
+          title: title.trim(),
+          body: body.trim(),
+          type: type,
+          tag: tag,
+          click_action: 'FLUTTER_NOTIFICATION_CLICK',
+          ...data
+        }
+      }
+    };
+
+    fetch(sendUrl, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${accessToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(topicPayload)
+    }).catch(e => console.warn('[Admin Topic Push]:', e));
+
+    // 2. إرسال إلى رموز الأجهزة المسجلة للمدراء
+    const tokensDoc = await getFirestoreDoc('admin_config/fcm_tokens');
+    if (tokensDoc && Array.isArray(tokensDoc.tokens)) {
+      for (const t of tokensDoc.tokens) {
+        if (typeof t === 'string' && t.trim().length > 10) {
+          const directPayload = {
+            message: {
+              token: t.trim(),
+              notification: {
+                title: title.trim(),
+                body: body.trim()
+              },
+              android: {
+                priority: 'HIGH',
+                notification: {
+                  channel_id: 'alqahoum_admin_alerts_channel',
+                  tag: tag,
+                  icon: 'ic_launcher',
+                  sound: 'default',
+                  notification_priority: 'PRIORITY_MAX',
+                  default_sound: true,
+                  default_vibrate_timings: true,
+                  visibility: 'PUBLIC',
+                  click_action: 'FLUTTER_NOTIFICATION_CLICK'
+                }
+              },
+              data: {
+                title: title.trim(),
+                body: body.trim(),
+                type: type,
+                tag: tag,
+                click_action: 'FLUTTER_NOTIFICATION_CLICK',
+                ...data
+              }
+            }
+          };
+          fetch(sendUrl, {
+            method: 'POST',
+            headers: {
+              'Authorization': `Bearer ${accessToken}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(directPayload)
+          }).catch(e => console.warn('[Admin Direct Token Push]:', e));
+        }
+      }
+    }
+    return true;
+  } catch (e) {
+    console.warn('[Admin Push Error]:', e);
+    return false;
+  }
+}
+
+// دالة إرسال إشعار سحابي عام لجميع مستخدمي التطبيق عبر موضوع all_users
+async function sendFcmPushToAllUsers({ title, body }) {
+  try {
+    const accessToken = await getFcmAccessToken();
+    const sendUrl = `https://fcm.googleapis.com/v1/projects/${FCM_CONFIG.projectId}/messages:send`;
+    const tag = `alqahoum_broadcast_${Date.now()}`;
+    const payload = {
+      message: {
+        topic: 'all_users',
+        notification: {
+          title: title.trim(),
+          body: body.trim()
+        },
+        android: {
+          priority: 'HIGH',
+          notification: {
+            channel_id: 'alqahoum_notifications_channel',
+            tag: tag,
+            icon: 'ic_notification',
+            sound: 'default',
+            notification_priority: 'PRIORITY_MAX',
+            default_sound: true,
+            default_vibrate_timings: true,
+            visibility: 'PUBLIC',
+            click_action: 'FLUTTER_NOTIFICATION_CLICK'
+          }
+        },
+        data: {
+          title: title.trim(),
+          body: body.trim(),
+          type: 'broadcast',
+          tag: tag,
+          click_action: 'FLUTTER_NOTIFICATION_CLICK'
+        }
+      }
+    };
+    await fetch(sendUrl, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${accessToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(payload)
+    });
+    return true;
+  } catch (e) {
+    console.warn('[Broadcast Push Exception]:', e);
+    return false;
+  }
+}
+
 // تحويل القيم إلى بنية Firestore REST API
 function toFirestoreValue(val) {
   if (val === null || val === undefined) return { nullValue: null };
@@ -416,6 +570,48 @@ export default async function handler(req, res) {
     // 1. استخراج البيانات من الطلب (سواء كان POST أو GET)
     const payload = req.method === 'POST' ? (req.body || {}) : (req.query || {});
     const query = req.query || {};
+
+    // توجيه التنبيهات الفورية المباشرة للإدارة (دعم فني / إيداعات)
+    const action = String(payload.action || query.action || '').trim();
+    if (action === 'admin_alert' || action === 'admin_support_message' || action === 'admin_deposit_alert') {
+      const alertTitle = String(payload.title || query.title || 'تنبيه إداري جديد').trim();
+      const alertBody = String(payload.body || query.body || '').trim();
+      const alertType = action === 'admin_deposit_alert' ? 'deposit_alert' : 'support_message';
+      await sendFcmPushToAdmin({
+        title: alertTitle,
+        body: alertBody,
+        type: alertType,
+        data: {
+          userId: String(payload.userId || query.userId || ''),
+          accountNumber: String(payload.accountNumber || query.accountNumber || ''),
+          senderName: String(payload.senderName || query.senderName || ''),
+        }
+      });
+      return res.status(200).json({ success: true, message: 'Admin alert sent' });
+    }
+
+    if (action === 'broadcast_to_users') {
+      const bTitle = String(payload.title || query.title || 'إشعار عام').trim();
+      const bBody = String(payload.body || query.body || '').trim();
+      await sendFcmPushToAllUsers({ title: bTitle, body: bBody });
+      return res.status(200).json({ success: true, message: 'Broadcast push sent' });
+    }
+
+    if (action === 'send_user_push') {
+      const pToken = String(payload.token || query.token || '').trim();
+      const pTitle = String(payload.title || query.title || 'إشعار جديد').trim();
+      const pBody = String(payload.body || query.body || '').trim();
+      const pType = String(payload.type || query.type || 'info').trim();
+      if (pToken) {
+        await sendFcmPushToUser(pToken, {
+          title: pTitle,
+          body: pBody,
+          type: pType,
+          transid: String(payload.requestId || Date.now())
+        });
+      }
+      return res.status(200).json({ success: true, message: 'User push sent' });
+    }
 
     let transid = String(payload.transid || query.transid || payload.order_id || payload.id || '').trim();
     let mobile = String(payload.mobile || query.mobile || payload.phone || '').trim();
