@@ -603,7 +603,7 @@ export default async function handler(req, res) {
       console.log(`[Admin Delete User] Processing simultaneous deletion for UID: ${deleteUid}`);
       const adminToken = await getFcmAccessToken();
 
-      // 1. مسح المستخدم من Firebase Auth ومسح مستنده الرئيسي من Firestore معاً بالتوازي وبأقصى سرعة
+      // 1. مسح المستخدم من Firebase Auth بالتوازي مع مسح المجموعات والمستند
       const deleteAuthPromise = fetch(`https://identitytoolkit.googleapis.com/v1/projects/${FIREBASE_CONFIG.projectId}/accounts:delete`, {
         method: 'POST',
         headers: {
@@ -613,44 +613,60 @@ export default async function handler(req, res) {
         body: JSON.stringify({ localId: deleteUid })
       }).then(r => r.json()).catch(e => ({ error: String(e) }));
 
-      const deleteDocPromise = fetch(`${FIREBASE_CONFIG.baseUrl}/users/${deleteUid}`, {
-        method: 'DELETE',
-        headers: { 'Authorization': `Bearer ${adminToken}` }
-      }).then(r => r.status).catch(e => String(e));
+      // 2. كشف ومسح جميع المجموعات الفرعية للعميل بالكامل (ديناميكياً + قائمة شاملة لجميع المجموعات كالأجهزة user_devices وغيرها)
+      const dynamicColsPromise = fetch(`${FIREBASE_CONFIG.baseUrl}/users/${deleteUid}:listCollectionIds`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${adminToken}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({})
+      }).then(r => r.json()).then(d => d.collectionIds || []).catch(() => []);
 
-      // 2. مسح جميع المجموعات الفرعية للعميل بالتوازي في نفس اللحظة
-      const subCollections = [
-        'deposit_requests',
-        'notifications',
-        'local_networks',
-        'support_chats',
-        'operations_updates',
-        'transactions'
-      ];
+      const deleteSubcolsPromise = dynamicColsPromise.then(async (dynamicCols) => {
+        const subCollections = Array.from(new Set([
+          ...dynamicCols,
+          'user_devices',
+          'devices',
+          'deposit_requests',
+          'notifications',
+          'local_networks',
+          'support_chats',
+          'operations_updates',
+          'transactions'
+        ]));
 
-      const deleteSubcolsPromise = Promise.all(subCollections.map(async (col) => {
-        try {
-          const listRes = await fetch(`${FIREBASE_CONFIG.baseUrl}/users/${deleteUid}/${col}?pageSize=100`, {
-            headers: { 'Authorization': `Bearer ${adminToken}` }
-          });
-          if (listRes.ok) {
-            const listData = await listRes.json();
-            const docs = listData.documents || [];
-            await Promise.all(docs.map(doc =>
-              fetch(`https://firestore.googleapis.com/v1/${doc.name}`, {
-                method: 'DELETE',
-                headers: { 'Authorization': `Bearer ${adminToken}` }
-              }).catch(() => null)
-            ));
-          }
-        } catch (_) {}
-      }));
+        return Promise.all(subCollections.map(async (col) => {
+          try {
+            const listRes = await fetch(`${FIREBASE_CONFIG.baseUrl}/users/${deleteUid}/${col}?pageSize=300`, {
+              headers: { 'Authorization': `Bearer ${adminToken}` }
+            });
+            if (listRes.ok) {
+              const listData = await listRes.json();
+              const docs = listData.documents || [];
+              await Promise.all(docs.map(doc =>
+                fetch(`https://firestore.googleapis.com/v1/${doc.name}`, {
+                  method: 'DELETE',
+                  headers: { 'Authorization': `Bearer ${adminToken}` }
+                }).catch(() => null)
+              ));
+            }
+          } catch (_) {}
+        }));
+      });
+
+      // 3. حذف المستند الرئيسي بعد مسح المجموعات الفرعية لضمان اختفائه التام من الكونسول
+      const deleteDocPromise = deleteSubcolsPromise.then(() => {
+        return fetch(`${FIREBASE_CONFIG.baseUrl}/users/${deleteUid}`, {
+          method: 'DELETE',
+          headers: { 'Authorization': `Bearer ${adminToken}` }
+        }).then(r => r.status).catch(e => String(e));
+      });
 
       // تنفيذ كل عمليات الحذف معاً في نفس اللحظة
       const [authResult, docStatus] = await Promise.all([
         deleteAuthPromise,
-        deleteDocPromise,
-        deleteSubcolsPromise
+        deleteDocPromise
       ]);
 
       console.log(`[Admin Delete User] Done simultaneously for ${deleteUid}: Auth=`, authResult, `Doc=${docStatus}`);
