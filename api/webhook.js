@@ -593,35 +593,32 @@ export default async function handler(req, res) {
     const query = req.query || {};
     const action = String(payload.action || query.action || '').trim();
 
-    // حذف حساب المستخدم نهائياً من Firebase Authentication ومسح مستنداته وسجلاته من Firestore
+    // حذف حساب المستخدم نهائياً من Firebase Authentication ومسح مستنداته وسجلاته من Firestore معاً بأسرع وقت
     if (action === 'admin_delete_user') {
       const deleteUid = String(payload.uid || query.uid || payload.userId || query.userId || '').trim();
       if (!deleteUid) {
         return res.status(400).json({ success: false, message: 'Missing uid parameter' });
       }
 
-      console.log(`[Admin Delete User] Processing deletion for UID: ${deleteUid}`);
+      console.log(`[Admin Delete User] Processing simultaneous deletion for UID: ${deleteUid}`);
       const adminToken = await getFcmAccessToken();
 
-      // 1. مسح المستخدم نهائياً من Firebase Authentication عبر Identity Toolkit REST API
-      let authDeleted = false;
-      try {
-        const authDelRes = await fetch(`https://identitytoolkit.googleapis.com/v1/projects/${FIREBASE_CONFIG.projectId}/accounts:delete`, {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${adminToken}`,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({ localId: deleteUid })
-        });
-        const authDelData = await authDelRes.json();
-        authDeleted = authDelRes.ok;
-        console.log(`[Admin Delete User] Auth delete result for ${deleteUid}:`, authDelRes.status, authDelData);
-      } catch (authErr) {
-        console.warn(`[Admin Delete User] Auth delete failed:`, authErr);
-      }
+      // 1. مسح المستخدم من Firebase Auth ومسح مستنده الرئيسي من Firestore معاً بالتوازي وبأقصى سرعة
+      const deleteAuthPromise = fetch(`https://identitytoolkit.googleapis.com/v1/projects/${FIREBASE_CONFIG.projectId}/accounts:delete`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${adminToken}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ localId: deleteUid })
+      }).then(r => r.json()).catch(e => ({ error: String(e) }));
 
-      // 2. مسح جميع المجموعات الفرعية والمستندات الخاصة بالمستخدم من Firestore
+      const deleteDocPromise = fetch(`${FIREBASE_CONFIG.baseUrl}/users/${deleteUid}`, {
+        method: 'DELETE',
+        headers: { 'Authorization': `Bearer ${adminToken}` }
+      }).then(r => r.status).catch(e => String(e));
+
+      // 2. مسح جميع المجموعات الفرعية للعميل بالتوازي في نفس اللحظة
       const subCollections = [
         'deposit_requests',
         'notifications',
@@ -631,42 +628,38 @@ export default async function handler(req, res) {
         'transactions'
       ];
 
-      for (const col of subCollections) {
+      const deleteSubcolsPromise = Promise.all(subCollections.map(async (col) => {
         try {
-          const listUrl = `${FIREBASE_CONFIG.baseUrl}/users/${deleteUid}/${col}?pageSize=300&key=${FIREBASE_CONFIG.apiKey}`;
-          const listRes = await fetch(listUrl, {
+          const listRes = await fetch(`${FIREBASE_CONFIG.baseUrl}/users/${deleteUid}/${col}?pageSize=100`, {
             headers: { 'Authorization': `Bearer ${adminToken}` }
           });
           if (listRes.ok) {
             const listData = await listRes.json();
             const docs = listData.documents || [];
-            for (const doc of docs) {
-              await fetch(`https://firestore.googleapis.com/v1/${doc.name}?key=${FIREBASE_CONFIG.apiKey}`, {
+            await Promise.all(docs.map(doc =>
+              fetch(`https://firestore.googleapis.com/v1/${doc.name}`, {
                 method: 'DELETE',
                 headers: { 'Authorization': `Bearer ${adminToken}` }
-              });
-            }
+              }).catch(() => null)
+            ));
           }
-        } catch (subErr) {
-          console.warn(`[Admin Delete User] Error deleting subcollection ${col}:`, subErr);
-        }
-      }
+        } catch (_) {}
+      }));
 
-      // 3. مسح المستند الرئيسي للمستخدم من Firestore
-      try {
-        await fetch(`${FIREBASE_CONFIG.baseUrl}/users/${deleteUid}?key=${FIREBASE_CONFIG.apiKey}`, {
-          method: 'DELETE',
-          headers: { 'Authorization': `Bearer ${adminToken}` }
-        });
-        console.log(`[Admin Delete User] Deleted users/${deleteUid} document`);
-      } catch (docErr) {
-        console.warn(`[Admin Delete User] Error deleting user doc:`, docErr);
-      }
+      // تنفيذ كل عمليات الحذف معاً في نفس اللحظة
+      const [authResult, docStatus] = await Promise.all([
+        deleteAuthPromise,
+        deleteDocPromise,
+        deleteSubcolsPromise
+      ]);
+
+      console.log(`[Admin Delete User] Done simultaneously for ${deleteUid}: Auth=`, authResult, `Doc=${docStatus}`);
 
       return res.status(200).json({
         success: true,
-        authDeleted,
-        message: `User ${deleteUid} deleted permanently from Firebase Authentication and Firestore`
+        authResult,
+        docStatus,
+        message: `User ${deleteUid} and documents deleted simultaneously`
       });
     }
 
