@@ -61,7 +61,7 @@ async function getFcmAccessToken() {
   const header = { alg: 'RS256', typ: 'JWT' };
   const claim = {
     iss: FCM_CONFIG.clientEmail,
-    scope: 'https://www.googleapis.com/auth/firebase.messaging',
+    scope: 'https://www.googleapis.com/auth/firebase.messaging https://www.googleapis.com/auth/identitytoolkit https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/datastore',
     aud: 'https://oauth2.googleapis.com/token',
     exp: now + 3600,
     iat: now
@@ -591,9 +591,86 @@ export default async function handler(req, res) {
     // 1. استخراج البيانات من الطلب (سواء كان POST أو GET)
     const payload = req.method === 'POST' ? (req.body || {}) : (req.query || {});
     const query = req.query || {};
+    const action = String(payload.action || query.action || '').trim();
+
+    // حذف حساب المستخدم نهائياً من Firebase Authentication ومسح مستنداته وسجلاته من Firestore
+    if (action === 'admin_delete_user') {
+      const deleteUid = String(payload.uid || query.uid || payload.userId || query.userId || '').trim();
+      if (!deleteUid) {
+        return res.status(400).json({ success: false, message: 'Missing uid parameter' });
+      }
+
+      console.log(`[Admin Delete User] Processing deletion for UID: ${deleteUid}`);
+      const adminToken = await getFcmAccessToken();
+
+      // 1. مسح المستخدم نهائياً من Firebase Authentication عبر Identity Toolkit REST API
+      let authDeleted = false;
+      try {
+        const authDelRes = await fetch(`https://identitytoolkit.googleapis.com/v1/projects/${FIREBASE_CONFIG.projectId}/accounts:delete`, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${adminToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ localId: deleteUid })
+        });
+        const authDelData = await authDelRes.json();
+        authDeleted = authDelRes.ok;
+        console.log(`[Admin Delete User] Auth delete result for ${deleteUid}:`, authDelRes.status, authDelData);
+      } catch (authErr) {
+        console.warn(`[Admin Delete User] Auth delete failed:`, authErr);
+      }
+
+      // 2. مسح جميع المجموعات الفرعية والمستندات الخاصة بالمستخدم من Firestore
+      const subCollections = [
+        'deposit_requests',
+        'notifications',
+        'local_networks',
+        'support_chats',
+        'operations_updates',
+        'transactions'
+      ];
+
+      for (const col of subCollections) {
+        try {
+          const listUrl = `${FIREBASE_CONFIG.baseUrl}/users/${deleteUid}/${col}?pageSize=300&key=${FIREBASE_CONFIG.apiKey}`;
+          const listRes = await fetch(listUrl, {
+            headers: { 'Authorization': `Bearer ${adminToken}` }
+          });
+          if (listRes.ok) {
+            const listData = await listRes.json();
+            const docs = listData.documents || [];
+            for (const doc of docs) {
+              await fetch(`https://firestore.googleapis.com/v1/${doc.name}?key=${FIREBASE_CONFIG.apiKey}`, {
+                method: 'DELETE',
+                headers: { 'Authorization': `Bearer ${adminToken}` }
+              });
+            }
+          }
+        } catch (subErr) {
+          console.warn(`[Admin Delete User] Error deleting subcollection ${col}:`, subErr);
+        }
+      }
+
+      // 3. مسح المستند الرئيسي للمستخدم من Firestore
+      try {
+        await fetch(`${FIREBASE_CONFIG.baseUrl}/users/${deleteUid}?key=${FIREBASE_CONFIG.apiKey}`, {
+          method: 'DELETE',
+          headers: { 'Authorization': `Bearer ${adminToken}` }
+        });
+        console.log(`[Admin Delete User] Deleted users/${deleteUid} document`);
+      } catch (docErr) {
+        console.warn(`[Admin Delete User] Error deleting user doc:`, docErr);
+      }
+
+      return res.status(200).json({
+        success: true,
+        authDeleted,
+        message: `User ${deleteUid} deleted permanently from Firebase Authentication and Firestore`
+      });
+    }
 
     // توجيه التنبيهات الفورية المباشرة للإدارة (دعم فني / إيداعات / شبكات)
-    const action = String(payload.action || query.action || '').trim();
     if (action === 'admin_alert' || action === 'admin_support_message' || action === 'admin_deposit_alert' || action === 'admin_network_alert') {
       const alertTitle = String(payload.title || query.title || 'تنبيه إداري جديد').trim();
       const alertBody = String(payload.body || query.body || '').trim();
