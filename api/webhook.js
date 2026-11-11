@@ -481,6 +481,19 @@ async function findUserByTransaction(transid, mobile) {
   return { uid: null, opData: null };
 }
 
+// دالة تحليل وقت إنشاء العملية بالملي ثانية مع مراعاة توقيت اليمن (+03:00) إذا غابت المنطقة الزمنية
+function parseTxCreatedAtMs(item) {
+  const raw = String(item?.d || item?.createdAt || '').trim();
+  if (!raw) return 0;
+  // تطبيق القحوم يحفظ d بصيغة ISO محلية بدون منطقة زمنية (توقيت اليمن +03:00)
+  const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+  const normalized = (!hasTimezone && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(raw))
+    ? `${raw}+03:00`
+    : raw;
+  const ms = new Date(normalized).getTime();
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 // دالة تحديث مستند العمليات الموحد users/{uid}/transactions/history
 async function updateHistoryDoc(uid, transid, mobile, newStatus, providerMessage) {
   try {
@@ -504,6 +517,10 @@ async function updateHistoryDoc(uid, transid, mobile, newStatus, providerMessage
       return null;
     }
 
+    const prevStatus = String(targetItem.s || targetItem.status || '').trim();
+    const prevReadiness = String(targetItem.r || targetItem.readiness || '').trim();
+    const wasPendingBefore = prevStatus === 'pending' || prevReadiness === 'قيد الانتظار';
+
     updatedList[idx] = {
       ...targetItem,
       s: isSuccess ? 'completed' : 'failed',
@@ -520,44 +537,58 @@ async function updateHistoryDoc(uid, transid, mobile, newStatus, providerMessage
       lastUpdated: new Date().toISOString()
     });
 
-    return updatedList[idx];
+    return {
+      item: updatedList[idx],
+      prevItem: targetItem,
+      wasPendingBefore
+    };
   } catch (e) {
     console.warn('Could not update history doc:', e);
     return null;
   }
 }
 
-// دالة إرسال إشعار للعميل (داخل التطبيق + إشعار سحابي خارجي للنظام FCM بـ 0 قراءة فايربيس)
-async function sendCustomerAppNotification(uid, title, body, type = 'info', transid = '', fcmToken = null) {
+// دالة إرسال إشعار للعميل (سحابي FCM V1، مع خيار التخزين أو عدم التخزين في سجل الإشعارات)
+async function sendCustomerAppNotification(
+  uid,
+  title,
+  body,
+  type = 'info',
+  transid = '',
+  fcmToken = null,
+  { storeInFirestore = true } = {}
+) {
   try {
-    // 1. تحديث مستند الإشعارات داخل التطبيق users/{uid}/notifications/{uid}
-    const notifPath = `users/${uid}/notifications/${uid}`;
-    const existingNotif = await getFirestoreDoc(notifPath);
-    const notifList = Array.isArray(existingNotif?.notifications) ? existingNotif.notifications : [];
+    // 1. تحديث مستند الإشعارات داخل التطبيق users/{uid}/notifications/{uid} عند الطلب فقط
+    if (storeInFirestore) {
+      const notifPath = `users/${uid}/notifications/${uid}`;
+      const existingNotif = await getFirestoreDoc(notifPath);
+      const notifList = Array.isArray(existingNotif?.notifications) ? existingNotif.notifications : [];
 
-    const newNotif = {
-      id: `n_${Date.now()}`,
-      title: title.trim(),
-      body: body.trim(),
-      type: type,
-      transid: String(transid || ''),
-      isRead: false,
-      createdAt: new Date().toISOString()
-    };
+      const newNotif = {
+        id: `n_${Date.now()}`,
+        title: title.trim(),
+        body: body.trim(),
+        type: type,
+        transid: String(transid || ''),
+        isRead: false,
+        createdAt: new Date().toISOString()
+      };
 
-    notifList.unshift(newNotif);
-    if (notifList.length > 35) notifList.length = 35;
+      notifList.unshift(newNotif);
+      if (notifList.length > 35) notifList.length = 35;
 
-    const unreadCount = notifList.filter(n => !n.isRead).length;
+      const unreadCount = notifList.filter(n => !n.isRead).length;
 
-    await patchFirestoreDoc(notifPath, {
-      userId: uid,
-      notifications: notifList,
-      unreadCount: unreadCount,
-      updatedAt: new Date().toISOString()
-    });
+      await patchFirestoreDoc(notifPath, {
+        userId: uid,
+        notifications: notifList,
+        unreadCount: unreadCount,
+        updatedAt: new Date().toISOString()
+      });
+    }
 
-    // 2. إرسال إشعار سحابي رسمي FCM V1 يظهر في شريط إشعارات أندرويد حتى لو كان التطبيق مغلقاً تماماً (0 قراءة فايربيس)
+    // 2. إرسال إشعار سحابي رسمي FCM V1 يظهر في شريط إشعارات أندرويد حتى لو كان التطبيق مغلقاً تماماً
     let token = fcmToken;
     if (!token) {
       const userDoc = await getFirestoreDoc(`users/${uid}`);
@@ -799,7 +830,9 @@ export default async function handler(req, res) {
     const newStatusStr = isSuccess ? 'completed' : (isFailed ? 'failed' : 'pending');
 
     // 3. تحديث مستند history الموحد للعميل فقط (تغيير الحالة من قيد الانتظار إلى جاهز أو غير جاهز مع الملاحظة)
-    const matchedHistoryItem = await updateHistoryDoc(targetUid, transid, mobile, newStatusStr, message);
+    const historyResult = await updateHistoryDoc(targetUid, transid, mobile, newStatusStr, message);
+    const matchedHistoryItem = historyResult?.item || null;
+    const prevHistoryItem = historyResult?.prevItem || matchedOpData || null;
     const resolvedItem = matchedHistoryItem || matchedOpData;
 
     // استخراج المبلغ والخدمة من كشف العمليات إن لم يصلا من المزود
@@ -811,16 +844,17 @@ export default async function handler(req, res) {
     }
     const finalTransid = transid || resolvedItem?.transid || resolvedItem?.id || `${Date.now()}`;
 
-    // حساب عمر العملية: العمليات التي تكتمل فورياً خلال الـ 25 ثانية الأولى على شاشة التطبيق لا نرسل لها إشعاراً
-    // بينما العمليات المتأخرة أو المعلقة أو التي تحدث أثناء إغلاق التطبيق يتم إرسال إشعار سحابي لها فوراً
-    const txCreatedAt = resolvedItem?.d || resolvedItem?.createdAt;
-    const txDateMs = txCreatedAt ? new Date(txCreatedAt).getTime() : 0;
-    const elapsedSeconds = txDateMs > 0 ? (Date.now() - txDateMs) / 1000 : 9999;
-    
-    // إذا كانت العملية قد أُغلقت بالفعل على شاشة المستخدم مسبقاً (ليست قيد الانتظار قبل هذا الويب هوك)
-    const wasAlreadyDoneOnScreen = matchedOpData && (matchedOpData.s === 'completed' || matchedOpData.s === 'failed');
-    const isImmediateOnScreen = elapsedSeconds <= 25 && wasAlreadyDoneOnScreen;
-    const shouldSendNotification = !isImmediateOnScreen;
+    // لا يُرسل إشعار سحابي إلا إذا كانت العملية فعلاً قيد الانتظار قبل الويب هوك ومضى على إنشائها أكثر من 30 ثانية
+    const DELAY_THRESHOLD_SECONDS = 30;
+    const wasPendingBefore = historyResult
+      ? Boolean(historyResult.wasPendingBefore)
+      : Boolean(
+          matchedOpData &&
+          (matchedOpData.s === 'pending' || matchedOpData.r === 'قيد الانتظار')
+        );
+    const txDateMs = parseTxCreatedAtMs(prevHistoryItem || resolvedItem);
+    const elapsedSeconds = txDateMs > 0 ? (Date.now() - txDateMs) / 1000 : 0;
+    const shouldSendNotification = wasPendingBefore && elapsedSeconds > DELAY_THRESHOLD_SECONDS;
 
     // 4. معالجة حالة النجاح
     if (isSuccess) {
@@ -833,10 +867,12 @@ export default async function handler(req, res) {
           'اكتمال عملية سداد',
           `تم اكتمال وتنفيذ عمليتك المعلقة بنجاح (الخدمة: ${serviceName} - رقم: ${finalTransid}).`,
           'operation_success',
-          finalTransid
+          finalTransid,
+          null,
+          { storeInFirestore: false }
         );
       }
-      console.log(`[AlQahoum Webhook] Transaction ${finalTransid} marked SUCCESS for user ${targetUid} (notified: ${shouldSendNotification})`);
+      console.log(`[AlQahoum Webhook] Transaction ${finalTransid} marked SUCCESS for user ${targetUid} (wasPending=${wasPendingBefore}, elapsed=${elapsedSeconds.toFixed(1)}s, cloudPush=${shouldSendNotification})`);
       return res.status(200).send('OK');
     }
 
@@ -863,10 +899,11 @@ export default async function handler(req, res) {
           `تعذر تنفيذ عمليتك رقم ${finalTransid} (${serviceName}) - السبب: ${message || 'رفض من المزود'}. تم استرجاع مبلغ ${amount} ريال وإضافته إلى رصيدك.`,
           'operation_failed',
           finalTransid,
-          userFcmToken
+          userFcmToken,
+          { storeInFirestore: false }
         );
       }
-      console.log(`[AlQahoum Webhook] Transaction ${finalTransid} marked FAILED and REFUNDED for user ${targetUid} (notified: ${shouldSendNotification})`);
+      console.log(`[AlQahoum Webhook] Transaction ${finalTransid} marked FAILED and REFUNDED for user ${targetUid} (wasPending=${wasPendingBefore}, elapsed=${elapsedSeconds.toFixed(1)}s, cloudPush=${shouldSendNotification})`);
       return res.status(200).send('OK');
     }
 
