@@ -174,11 +174,15 @@ function matchRate(tx, rates) {
     });
     if (cardMatch) return cardMatch;
   }
+  const netOp = `${tx.net || ''} ${tx.op || ''} ${tx.operatorName || ''}`.toLowerCase();
   let kw = null;
-  if (text.includes('فورجي') || text.includes('4g')) kw = 'فورجي';
-  else if (text.includes('موبايل') && text.includes('فوري')) kw = 'فوري';
-  else if (text.includes('موبايل') && (text.includes('باقة') || text.includes('باقات'))) kw = 'باقات يمن موبايل';
-  else if (text.includes('موبايل') || text.includes('yemen')) kw = 'يمن موبايل';
+  if (netOp.includes('يمن فورجي') || netOp.includes('يمن 4g') || text.includes('يمن فورجي') || text.includes('يمن 4g')) {
+    kw = 'فورجي';
+  } else if (text.includes('موبايل') || text.includes('yemen')) {
+    if (text.includes('فوري')) kw = 'فوري';
+    else if (text.includes('باقة') || text.includes('باقات') || String(tx.cat || '').trim().length > 0) kw = 'باقات يمن موبايل';
+    else kw = 'يمن موبايل';
+  } else if (text.includes('فورجي') || text.includes('4g')) kw = 'فورجي';
   else if (text.includes('سبأ') || text.includes('سبا')) kw = 'سبأفون';
   else if (text.includes('يو') || text.includes('you')) kw = 'يو';
   else if (text.includes('واي') || text.includes('why')) kw = 'واي';
@@ -187,7 +191,13 @@ function matchRate(tx, rates) {
   else if (text.includes('ثابت') || text.includes('هاتف')) kw = 'الثابت';
   else if (text.includes('ببجي') || text.includes('pubg')) kw = 'ببجي';
   else if (text.includes('فري فاير') || text.includes('freefire')) kw = 'فري فاير';
-  if (kw) return rates.find(r => String(r.service || '').toLowerCase().includes(kw)) || null;
+  if (kw) {
+    const found = rates.find(r => String(r.service || '').toLowerCase().includes(kw));
+    if (found) return found;
+    if (text.includes('موبايل') || text.includes('yemen')) {
+      return rates.find(r => String(r.service || '').toLowerCase().includes('موبايل')) || null;
+    }
+  }
   return null;
 }
 
