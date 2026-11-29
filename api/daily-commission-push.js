@@ -270,8 +270,18 @@ export default async function handler(req, res) {
 
     for (const uDoc of userDocs) {
       const uid = uDoc.name.split('/').pop();
+      const isAgent =
+        fromFsValue(uDoc.fields?.agentEnabled) === true ||
+        fromFsValue(uDoc.fields?.isAgent) === true;
+      if (!isAgent) continue;
+
       const fcmToken = fromFsValue(uDoc.fields?.fcmToken) || '';
       if (!fcmToken) continue;
+
+      const agentActivatedAt = String(
+        fromFsValue(uDoc.fields?.agentActivatedAt) || ''
+      ).trim();
+      const activatedMs = agentActivatedAt ? Date.parse(agentActivatedAt) : NaN;
 
       const histRes = await fetch(
         `${FIREBASE_CONFIG.baseUrl}/users/${uid}/transactions/history`,
@@ -293,6 +303,10 @@ export default async function handler(req, res) {
 
         const rawDate = String(tx.d || tx.date || tx.createdAt || '');
         if (!rawDate.startsWith(targetYmd)) continue;
+        if (!Number.isNaN(activatedMs)) {
+          const txMs = Date.parse(rawDate);
+          if (!Number.isNaN(txMs) && txMs < activatedMs) continue;
+        }
 
         const matched = matchRate(tx, rates);
         if (!matched || matched.rate <= 0) continue;
