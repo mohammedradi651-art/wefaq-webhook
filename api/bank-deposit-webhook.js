@@ -5,6 +5,7 @@
  */
 
 import crypto from 'crypto';
+import { dispatchSmsViaAdmin } from './sms-gateway.js';
 
 const FIREBASE_PROJECT_ID = 'al-qahoum';
 const FIRESTORE_BASE = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
@@ -585,6 +586,15 @@ export default async function handler(req, res) {
             },
             token
           ),
+          dispatchSmsViaAdmin({
+            templateKey: 'deposit_approved',
+            phone: userDoc?.phoneNumber || userDoc?.phone || userPhone,
+            vars: {
+              amount,
+              bank: bankName,
+              balance: newBalance,
+            },
+          }).catch(() => null),
         ]);
 
         return res.status(200).json({
