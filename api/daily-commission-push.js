@@ -162,13 +162,22 @@ function isNorthGatewayTx(tx) {
 }
 
 function matchRate(tx, rates) {
-  const text = `${tx.t || ''} ${tx.transactionType || ''} ${tx.op || ''} ${tx.net || ''} ${tx.cat || ''} ${tx.note || ''}`.toLowerCase();
+  const text = `${tx.t || ''} ${tx.transactionType || ''} ${tx.op || ''} ${tx.net || ''} ${tx.cat || ''} ${tx.note || ''} ${tx.networkName || ''}`.toLowerCase();
   for (const r of rates) {
     if (text.includes(String(r.service || '').toLowerCase())) return r;
   }
+  const hasCard = String(tx.cardNumber || '').trim().length > 0 || String(tx.networkName || '').trim().length > 0;
+  if (hasCard || text.includes('كرت') || text.includes('كروت') || text.includes('شبك') || text.includes('وايرلس') || text.includes('واي فاي') || text.includes('wifi')) {
+    const cardMatch = rates.find(r => {
+      const s = String(r.service || '').toLowerCase();
+      return s.includes('شبك') || s.includes('كرت') || s.includes('كروت');
+    });
+    if (cardMatch) return cardMatch;
+  }
   let kw = null;
   if (text.includes('فورجي') || text.includes('4g')) kw = 'فورجي';
-  else if (text.includes('موبايل') && text.includes('باقة')) kw = 'باقات يمن موبايل';
+  else if (text.includes('موبايل') && text.includes('فوري')) kw = 'فوري';
+  else if (text.includes('موبايل') && (text.includes('باقة') || text.includes('باقات'))) kw = 'باقات يمن موبايل';
   else if (text.includes('موبايل') || text.includes('yemen')) kw = 'يمن موبايل';
   else if (text.includes('سبأ') || text.includes('سبا')) kw = 'سبأفون';
   else if (text.includes('يو') || text.includes('you')) kw = 'يو';
