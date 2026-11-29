@@ -1,6 +1,7 @@
 
 {
   "version": 2,
+  "cleanUrls": true,
   "crons": [
     {
       "path": "/api/daily-commission-push",
