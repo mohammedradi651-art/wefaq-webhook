@@ -46,6 +46,34 @@ KiL8mOmR2G1vOFdwUi+uyTsHgvVMCcAJ3+vZJyo0mhl4xIfhgVR0BKLEG7iVoq4Y
 
 const BANK_WEBHOOK_SECRET =
   process.env.BANK_WEBHOOK_SECRET || 'alqahoum_bank_secret_2026';
+const COMPACT_LOG_DOC = 'bank_incoming_deposits/all';
+const MAX_COMPACT_ITEMS = 1500;
+
+function compactKey(uniqueKey = '') {
+  if (uniqueKey.startsWith('mashqas_')) return `m_${uniqueKey.slice(8)}`;
+  if (uniqueKey.startsWith('kuraimi_')) return `k_${uniqueKey.slice(8)}`;
+  return uniqueKey;
+}
+
+function expandCompactItem(it) {
+  const isMashqas = it.b === 'm';
+  return {
+    id: it.k || '',
+    uniqueKey: it.k || '',
+    bank: isMashqas ? 'mashqas' : 'kuraimi',
+    bankName: isMashqas ? 'المشقاص للصرافة' : 'بنك الكريمي',
+    amount: Number(it.a || 0),
+    operationId: it.r || '',
+    referenceNumber: it.r || '',
+    accountNumber: it.ac || '',
+    senderName: it.sn || '',
+    receivedAt: it.t || '',
+    status: it.st === 1 ? 'matched' : 'available',
+    matchedUserName: it.mu || '',
+    matchedRequestId: it.mr || '',
+    rawText: it.raw || '',
+  };
+}
 
 let cachedToken = null;
 let cachedTokenExp = 0;
@@ -288,24 +316,17 @@ export default async function handler(req, res) {
   try {
     const token = await getAccessToken();
 
-    // GET: Return logs & listener status for web dashboard
+    // GET: Return logs & listener status for web dashboard (ONLY 2 Firestore reads total!)
     if (req.method === 'GET') {
       if (!isAuthorizedSecret(req)) {
         return res.status(401).json({ success: false, error: 'Unauthorized' });
       }
-      const [statusDoc, logs] = await Promise.all([
+      const [statusDoc, compactDoc] = await Promise.all([
         fsGetDoc('system_status/auto_deposit_listener', token),
-        fsRunQuery(
-          {
-            from: [{ collectionId: 'bank_incoming_deposits' }],
-            orderBy: [
-              { field: { fieldPath: 'createdAtMs' }, direction: 'DESCENDING' },
-            ],
-            limit: 100,
-          },
-          token
-        ),
+        fsGetDoc(COMPACT_LOG_DOC, token),
       ]);
+      const rawItems = Array.isArray(compactDoc?.items) ? compactDoc.items : [];
+      const logs = rawItems.map(expandCompactItem);
       return res.status(200).json({
         success: true,
         listenerStatus: statusDoc || { online: false, updatedAtMs: 0 },
@@ -337,52 +358,46 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, online });
     }
 
-    // 2. Incoming Bank Notification / SMS (from AlQahoumAdmin)
+    // 2. Incoming Bank Notification / SMS (stored in single compact doc bank_incoming_deposits/all)
     if (action === 'incoming_deposit') {
       if (!isAuthorizedSecret(req)) {
         return res.status(401).json({ success: false, error: 'Unauthorized' });
       }
-      const uniqueKey = String(body.uniqueKey || '').trim();
+      const rawUniqueKey = String(body.uniqueKey || '').trim();
       const amount = Number(body.amount || 0);
-      if (!uniqueKey || !amount || amount <= 0) {
+      if (!rawUniqueKey || !amount || amount <= 0) {
         return res.status(400).json({ success: false, error: 'Invalid payload' });
       }
 
-      // Check existing to avoid overwriting a 'matched' record
-      const existing = await fsGetDoc(
-        `bank_incoming_deposits/${uniqueKey}`,
-        token
-      );
+      const k = compactKey(rawUniqueKey);
+      const compactDoc = await fsGetDoc(COMPACT_LOG_DOC, token);
+      const items = Array.isArray(compactDoc?.items) ? [...compactDoc.items] : [];
+
+      const existing = items.find((x) => x && x.k === k);
       if (existing) {
         return res.status(200).json({
           success: true,
           duplicate: true,
-          status: existing.status || 'available',
+          status: existing.st === 1 ? 'matched' : 'available',
         });
       }
 
-      await fsSetDoc(
-        `bank_incoming_deposits/${uniqueKey}`,
-        {
-          uniqueKey,
-          bank: String(body.bank || ''),
-          bankName: String(body.bankName || ''),
-          operationId: String(body.operationId || ''),
-          accountNumber: String(body.accountNumber || ''),
-          referenceNumber: String(body.referenceNumber || ''),
-          receiverAccount: String(body.receiverAccount || ''),
-          senderName: String(body.senderName || ''),
-          amount,
-          currency: String(body.currency || 'YER'),
-          source: String(body.source || ''),
-          rawText: String(body.rawText || ''),
-          receivedAt: String(body.receivedAt || new Date().toISOString()),
-          createdAtMs: Date.now(),
-          status: 'available',
-        },
-        token
-      );
-      return res.status(200).json({ success: true, stored: uniqueKey });
+      const bankCode = String(body.bank || '') === 'mashqas' ? 'm' : 'k';
+      const newEntry = {
+        k,
+        b: bankCode,
+        a: amount,
+        r: String(body.referenceNumber || body.operationId || ''),
+        ac: String(body.accountNumber || ''),
+        sn: String(body.senderName || ''),
+        t: String(body.receivedAt || new Date().toISOString()),
+        st: 0,
+        raw: String(body.rawText || '').slice(0, 320),
+      };
+
+      const nextItems = [newEntry, ...items].slice(0, MAX_COMPACT_ITEMS);
+      await fsSetDoc(COMPACT_LOG_DOC, { items: nextItems }, token, ['items']);
+      return res.status(200).json({ success: true, stored: k });
     }
 
     // 3. Verify & Match Deposit (called by AlQahoum Customer App)
@@ -400,69 +415,44 @@ export default async function handler(req, res) {
         return res.status(400).json({ success: false, error: 'Missing fields' });
       }
 
-      const statusDoc = await fsGetDoc(
-        'system_status/auto_deposit_listener',
-        token
-      );
+      const [statusDoc, compactDoc] = await Promise.all([
+        fsGetDoc('system_status/auto_deposit_listener', token),
+        fsGetDoc(COMPACT_LOG_DOC, token),
+      ]);
       const listenerOnline = statusDoc?.online === true;
       const bankKind = detectBankKind(bankName, bankId);
+      const compactItems = Array.isArray(compactDoc?.items) ? [...compactDoc.items] : [];
 
-      let matchedDoc = null;
+      let matchedIdx = -1;
       if (listenerOnline && reference && (bankKind === 'mashqas' || bankKind === 'kuraimi')) {
         if (bankKind === 'kuraimi') {
-          const doc = await fsGetDoc(
-            `bank_incoming_deposits/kuraimi_${reference}`,
-            token
+          matchedIdx = compactItems.findIndex(
+            (it) =>
+              it &&
+              it.st === 0 &&
+              it.k === `k_${reference}` &&
+              Math.abs(Number(it.a || 0) - amount) < 0.01
           );
-          if (
-            doc &&
-            doc.status === 'available' &&
-            Math.abs(Number(doc.amount) - amount) < 0.01
-          ) {
-            matchedDoc = { id: `kuraimi_${reference}`, ...doc };
-          }
         } else if (bankKind === 'mashqas') {
-          const rows = await fsRunQuery(
-            {
-              from: [{ collectionId: 'bank_incoming_deposits' }],
-              where: {
-                compositeFilter: {
-                  op: 'AND',
-                  filters: [
-                    {
-                      fieldFilter: {
-                        field: { fieldPath: 'bank' },
-                        op: 'EQUAL',
-                        value: { stringValue: 'mashqas' },
-                      },
-                    },
-                    {
-                      fieldFilter: {
-                        field: { fieldPath: 'accountNumber' },
-                        op: 'EQUAL',
-                        value: { stringValue: reference },
-                      },
-                    },
-                    {
-                      fieldFilter: {
-                        field: { fieldPath: 'status' },
-                        op: 'EQUAL',
-                        value: { stringValue: 'available' },
-                      },
-                    },
-                  ],
-                },
-              },
-              limit: 5,
-            },
-            token
+          matchedIdx = compactItems.findIndex(
+            (it) =>
+              it &&
+              it.st === 0 &&
+              it.b === 'm' &&
+              String(it.ac || '') === reference &&
+              Math.abs(Number(it.a || 0) - amount) < 0.01
           );
-          matchedDoc =
-            rows.find((r) => Math.abs(Number(r.amount) - amount) < 0.01) || null;
         }
       }
 
-      if (matchedDoc) {
+      if (matchedIdx !== -1) {
+        const matchedItem = compactItems[matchedIdx];
+        compactItems[matchedIdx] = {
+          ...matchedItem,
+          st: 1,
+          mu: userName,
+          mr: requestId,
+        };
         const nowIso = new Date().toISOString();
         const [userDoc, depDoc, histDoc, banksDoc, summaryDoc] = await Promise.all([
           fsGetDoc(`users/${userId}`, token),
@@ -488,7 +478,7 @@ export default async function handler(req, res) {
               status: 'approved',
               approvedAt: nowIso,
               autoApproved: true,
-              matchedBankDocId: matchedDoc.id,
+              matchedBankDocId: matchedItem.k,
             };
             foundReq = true;
             break;
@@ -527,18 +517,7 @@ export default async function handler(req, res) {
         }
 
         const writes = [
-          fsSetDoc(
-            `bank_incoming_deposits/${matchedDoc.id}`,
-            {
-              status: 'matched',
-              matchedUserId: userId,
-              matchedRequestId: requestId,
-              matchedUserName: userName,
-              matchedAtMs: Date.now(),
-            },
-            token,
-            ['status', 'matchedUserId', 'matchedRequestId', 'matchedUserName', 'matchedAtMs']
-          ),
+          fsSetDoc(COMPACT_LOG_DOC, { items: compactItems }, token, ['items']),
           fsSetDoc(`users/${userId}`, { balance: newBalance }, token, ['balance']),
         ];
         if (foundReq) {
