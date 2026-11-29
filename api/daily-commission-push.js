@@ -139,6 +139,28 @@ function toFsValue(val) {
   return { stringValue: String(val) };
 }
 
+function isTxCompletedStrict(tx) {
+  const s = String(tx.s || tx.status || '').toLowerCase().trim();
+  return (
+    s === 'completed' ||
+    s === 'success' ||
+    s === 'ناجحة' ||
+    s === 'مكتملة' ||
+    s === 'جاهز' ||
+    s === 'جاهزة'
+  );
+}
+
+function isNorthGatewayTx(tx) {
+  const text = `${tx.t || ''} ${tx.transactionType || ''} ${tx.op || ''} ${tx.net || ''} ${tx.cat || ''} ${tx.note || ''} ${tx.service || ''}`.toLowerCase();
+  return (
+    text.includes('بوابة الشمال') ||
+    text.includes('الشمال') ||
+    text.includes('yemen_north') ||
+    text.includes('yemen_mobile_north')
+  );
+}
+
 function matchRate(tx, rates) {
   const text = `${tx.t || ''} ${tx.transactionType || ''} ${tx.op || ''} ${tx.net || ''} ${tx.cat || ''} ${tx.note || ''}`.toLowerCase();
   for (const r of rates) {
@@ -244,8 +266,8 @@ export default async function handler(req, res) {
       let totalCol = 0;
       let totalCom = 0;
       for (const tx of list) {
-        const status = String(tx.s || tx.status || '').toLowerCase();
-        if (status.includes('رفض') || status.includes('فشل') || status.includes('ملغ')) continue;
+        if (!isTxCompletedStrict(tx)) continue;
+        if (isNorthGatewayTx(tx)) continue;
         const dir = String(tx.dir || tx.direction || '').toLowerCase();
         const typeStr = String(tx.t || tx.transactionType || '');
         if (dir === 'credit' || typeStr.includes('إيداع') || typeStr.includes('تغذية')) continue;
