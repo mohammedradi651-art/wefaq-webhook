@@ -192,8 +192,8 @@ function matchRate(tx, rates) {
 }
 
 function formatNum(v) {
-  const r = Math.round(Number(v || 0) * 100) / 100;
-  return Number.isInteger(r) ? String(r) : r.toFixed(2);
+  const r = Math.round(Number(v || 0) * 10000) / 10000;
+  return String(r);
 }
 
 function getYesterdayYemenYmd() {
