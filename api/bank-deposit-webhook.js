@@ -463,36 +463,17 @@ export default async function handler(req, res) {
       }
 
       if (matchedDoc) {
-        // Mark incoming log as matched (prevents double spending)
-        await fsSetDoc(
-          `bank_incoming_deposits/${matchedDoc.id}`,
-          {
-            status: 'matched',
-            matchedUserId: userId,
-            matchedRequestId: requestId,
-            matchedUserName: userName,
-            matchedAtMs: Date.now(),
-          },
-          token,
-          ['status', 'matchedUserId', 'matchedRequestId', 'matchedUserName', 'matchedAtMs']
-        );
-
-        // Credit user & mark deposit approved (matching AlQahoumAdmin)
         const nowIso = new Date().toISOString();
-        const [userDoc, depDoc, histDoc] = await Promise.all([
+        const [userDoc, depDoc, histDoc, banksDoc, summaryDoc] = await Promise.all([
           fsGetDoc(`users/${userId}`, token),
           fsGetDoc(`users/${userId}/deposit_requests/requests`, token),
           fsGetDoc(`users/${userId}/transactions/history`, token),
+          fsGetDoc('banks/all_banks', token).catch(() => null),
+          fsGetDoc('finance_summary/summary', token).catch(() => null),
         ]);
 
         const prevBalance = Number(userDoc?.balance || 0);
         const newBalance = prevBalance + amount;
-        await fsSetDoc(
-          `users/${userId}`,
-          { balance: newBalance },
-          token,
-          ['balance']
-        );
 
         const reqList = Array.isArray(depDoc?.requests) ? [...depDoc.requests] : [];
         let foundReq = false;
@@ -513,14 +494,6 @@ export default async function handler(req, res) {
             break;
           }
         }
-        if (foundReq) {
-          await fsSetDoc(
-            `users/${userId}/deposit_requests/requests`,
-            { requests: reqList },
-            token,
-            ['requests']
-          );
-        }
 
         const histList = Array.isArray(histDoc?.list)
           ? [...histDoc.list]
@@ -539,37 +512,110 @@ export default async function handler(req, res) {
           if (String(histList[i]?.id || '') === requestId) {
             histList[i] = {
               ...histList[i],
-              s: 'approved',
-              r: 'مقبول',
-              readiness: 'مقبول',
+              s: 'completed',
+              r: 'موافق عليه',
+              readiness: 'تمت الموافقة',
               pb: prevBalance,
               nb: newBalance,
               d: nowIso,
+              note: `تم قبول وتغذية الرصيد بنجاح بمبلغ ${amount} ريال عبر ${bankName}`,
+              notes: `تم قبول وتغذية الرصيد بنجاح بمبلغ ${amount} ريال عبر ${bankName}`,
             };
             foundHist = true;
             break;
           }
         }
-        if (foundHist) {
-          await fsSetDoc(
-            `users/${userId}/transactions/history`,
-            { [histKey]: histList },
+
+        const writes = [
+          fsSetDoc(
+            `bank_incoming_deposits/${matchedDoc.id}`,
+            {
+              status: 'matched',
+              matchedUserId: userId,
+              matchedRequestId: requestId,
+              matchedUserName: userName,
+              matchedAtMs: Date.now(),
+            },
             token,
-            [histKey]
+            ['status', 'matchedUserId', 'matchedRequestId', 'matchedUserName', 'matchedAtMs']
+          ),
+          fsSetDoc(`users/${userId}`, { balance: newBalance }, token, ['balance']),
+        ];
+        if (foundReq) {
+          writes.push(
+            fsSetDoc(
+              `users/${userId}/deposit_requests/requests`,
+              { requests: reqList },
+              token,
+              ['requests']
+            )
+          );
+        }
+        if (foundHist) {
+          writes.push(
+            fsSetDoc(
+              `users/${userId}/transactions/history`,
+              { [histKey]: histList, lastUpdated: nowIso },
+              token,
+              [histKey, 'lastUpdated']
+            )
           );
         }
 
-        // Notify customer + Admin full-screen success alert
+        // Update banks/all_banks and finance_summary/summary if available
+        let updatedBanksTotal = null;
+        if (banksDoc && Array.isArray(banksDoc.banks)) {
+          const banksArr = [...banksDoc.banks];
+          let matchedIdx = banksArr.findIndex((b) => String(b?.id || '') === bankId);
+          if (matchedIdx === -1) {
+            const targetNorm = bankName.trim().toLowerCase();
+            matchedIdx = banksArr.findIndex((b) =>
+              String(b?.bankName || b?.name || '').trim().toLowerCase().includes(targetNorm)
+            );
+          }
+          if (matchedIdx !== -1) {
+            const curBankBal = Number(banksArr[matchedIdx].balance || 0);
+            banksArr[matchedIdx] = { ...banksArr[matchedIdx], balance: curBankBal + amount };
+            updatedBanksTotal = banksArr.reduce((s, b) => s + Number(b?.balance || 0), 0);
+            writes.push(
+              fsSetDoc('banks/all_banks', { banks: banksArr }, token, ['banks']).catch(() => null)
+            );
+          }
+        }
+        if (summaryDoc) {
+          const custTotal = Number(summaryDoc.customersTotal || 0) + amount;
+          const banksTotal = updatedBanksTotal ?? Number(summaryDoc.banksTotal || 0);
+          const cashBal = Number(summaryDoc.cashBalance || 0);
+          const provBal = Number(summaryDoc.providerBalance || 0);
+          writes.push(
+            fsSetDoc(
+              'finance_summary/summary',
+              {
+                customersTotal: custTotal,
+                banksTotal,
+                totalGeneral: cashBal + provBal + banksTotal,
+                updatedAt: nowIso,
+              },
+              token,
+              ['customersTotal', 'banksTotal', 'totalGeneral', 'updatedAt']
+            ).catch(() => null)
+          );
+        }
+
+        const targetPhone =
+          String(userDoc?.phoneNumber || userDoc?.phone || userPhone || '').trim();
+
         await Promise.all([
+          ...writes,
           sendFcmToCustomer(
             userDoc?.fcmToken,
             {
-              title: 'تم قبول طلب الإيداع ✅',
+              title: 'تم قبول طلب الإيداع',
               body: `تم إضافة ${amount} ريال يمني إلى رصيدك عبر ${bankName} تلقائياً`,
               type: 'deposit_approved',
             },
             token
-          ),
+          ).catch(() => null),
           sendFcmToTopic(
             'deposit_alerts',
             {
@@ -579,16 +625,16 @@ export default async function handler(req, res) {
               userId,
               requestId,
               userName,
-              userPhone,
+              userPhone: targetPhone,
               bankName,
               amount,
               referenceNumber: reference,
             },
             token
-          ),
+          ).catch(() => null),
           dispatchSmsViaAdmin({
             templateKey: 'deposit_approved',
-            phone: userDoc?.phoneNumber || userDoc?.phone || userPhone,
+            phone: targetPhone,
             vars: {
               amount,
               bank: bankName,
