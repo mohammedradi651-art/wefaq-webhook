@@ -161,6 +161,7 @@ async function getTemplatesCached(token, forceRefresh = false) {
   try {
     const res = await fetch(`${FIRESTORE_BASE}/app_config/sms_templates`, {
       headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(1500),
     });
     if (res.ok) {
       const doc = await res.json();
@@ -204,13 +205,14 @@ export async function dispatchSmsViaAdmin({
   phone,
   vars = {},
   customMessage = '',
+  accessToken = null,
 }) {
   const to = normalizeYemenPhone(phone);
   if (!to || to.length < 8) {
     return { success: false, skipped: true, reason: 'invalid_phone' };
   }
 
-  const token = await getAccessToken();
+  const token = accessToken || (await getAccessToken());
   const templates = await getTemplatesCached(token);
   const tpl = templates[templateKey];
 
@@ -287,6 +289,7 @@ export default async function handler(req, res) {
       phone: String(body.phone || body.to || '').trim(),
       vars: body.vars && typeof body.vars === 'object' ? body.vars : {},
       customMessage: String(body.customMessage || '').trim(),
+      accessToken: token,
     });
 
     return res.status(200).json(result);

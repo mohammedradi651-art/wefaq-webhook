@@ -738,6 +738,93 @@ export default async function handler(req, res) {
       });
     }
 
+    if (action === 'admin_reset_password') {
+      const targetUidInput = String(payload.uid || query.uid || payload.userId || query.userId || '').trim();
+      const targetEmailInput = String(payload.email || query.email || '').trim();
+      const targetPhoneInput = String(payload.phone || query.phone || '').trim();
+      const newPassword = String(payload.newPassword || query.newPassword || '').trim();
+
+      if (!newPassword || newPassword.length < 6) {
+        return res.status(400).json({ success: false, message: 'New password must be at least 6 characters' });
+      }
+
+      const adminToken = await getFcmAccessToken();
+      let resolvedUid = targetUidInput;
+
+      // Resolve UID via email lookup if UID is missing
+      if (!resolvedUid && (targetEmailInput || targetPhoneInput)) {
+        const lookupEmail = targetEmailInput || `${targetPhoneInput}@alqahoum.com`;
+        const lookupRes = await fetch(`https://identitytoolkit.googleapis.com/v1/projects/${FIREBASE_CONFIG.projectId}/accounts:lookup`, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${adminToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ email: [lookupEmail] })
+        });
+        const lookupData = await lookupRes.json().catch(() => ({}));
+        if (lookupData?.users?.[0]?.localId) {
+          resolvedUid = String(lookupData.users[0].localId);
+        }
+      }
+
+      if (!resolvedUid) {
+        return res.status(404).json({ success: false, message: 'User not found in Firebase Auth' });
+      }
+
+      const updateAuthPassword = async (localId) => {
+        const updRes = await fetch(`https://identitytoolkit.googleapis.com/v1/projects/${FIREBASE_CONFIG.projectId}/accounts:update`, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${adminToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            localId,
+            password: newPassword
+          })
+        });
+        const updData = await updRes.json().catch(() => ({}));
+        return { ok: updRes.ok, data: updData };
+      };
+
+      let result = await updateAuthPassword(resolvedUid);
+
+      // Fallback: if passed Firestore UID didn't match Auth localId, look up by email
+      if (!result.ok && (targetEmailInput || targetPhoneInput)) {
+        const fallbackEmail = targetEmailInput || `${targetPhoneInput}@alqahoum.com`;
+        const lookupRes = await fetch(`https://identitytoolkit.googleapis.com/v1/projects/${FIREBASE_CONFIG.projectId}/accounts:lookup`, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${adminToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ email: [fallbackEmail] })
+        });
+        const lookupData = await lookupRes.json().catch(() => ({}));
+        const authUid = lookupData?.users?.[0]?.localId ? String(lookupData.users[0].localId) : '';
+        if (authUid && authUid !== resolvedUid) {
+          resolvedUid = authUid;
+          result = await updateAuthPassword(resolvedUid);
+        }
+      }
+
+      if (!result.ok) {
+        return res.status(400).json({
+          success: false,
+          message: result.data?.error?.message || 'Failed to update Firebase Auth password',
+          details: result.data
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        uid: result.data?.localId || resolvedUid,
+        email: result.data?.email || targetEmailInput || '',
+        message: 'Password updated successfully'
+      });
+    }
+
     if (action === 'admin_account_deletion_request') {
       const userName = String(payload.userName || 'عميل').trim();
       const accountNumber = String(payload.accountNumber || '').trim();
