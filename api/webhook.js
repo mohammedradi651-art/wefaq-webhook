@@ -643,6 +643,22 @@ export default async function handler(req, res) {
         return res.status(403).json({ success: false, message: 'No matching pending deletion request' });
       }
 
+      const claimedRequests = deletionArchive.list.map(item =>
+        String(item?.requestId || '') === requestId
+          ? {
+              ...item,
+              status: 'deleting',
+              deletionStartedAt: new Date().toISOString()
+            }
+          : item
+      );
+      if (!await patchFirestoreDoc('deleted_accounts/archive', {
+        list: claimedRequests,
+        lastUpdated: new Date().toISOString()
+      })) {
+        return res.status(500).json({ success: false, message: 'Could not mark deletion request as processing' });
+      }
+
       console.log(`[Admin Delete User] Processing simultaneous deletion for UID: ${deleteUid}`);
       const adminToken = await getFcmAccessToken();
 
