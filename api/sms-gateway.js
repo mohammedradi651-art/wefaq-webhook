@@ -152,11 +152,9 @@ function fromFsValue(v) {
   return null;
 }
 
-async function getTemplatesCached(token, forceRefresh = false) {
-  const now = Date.now();
-  if (!forceRefresh && cachedTemplates && now - cachedTemplatesAt < CACHE_TTL_MS) {
-    return cachedTemplates;
-  }
+let templatesRefreshPromise = null;
+
+async function fetchAndCacheTemplates(token) {
   const merged = JSON.parse(JSON.stringify(DEFAULT_SMS_TEMPLATES));
   try {
     const res = await fetch(`${FIRESTORE_BASE}/app_config/sms_templates`, {
@@ -179,8 +177,26 @@ async function getTemplatesCached(token, forceRefresh = false) {
     }
   } catch (_) {}
   cachedTemplates = merged;
-  cachedTemplatesAt = now;
+  cachedTemplatesAt = Date.now();
   return merged;
+}
+
+async function getTemplatesCached(token, forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && cachedTemplates && now - cachedTemplatesAt < CACHE_TTL_MS) {
+    return cachedTemplates;
+  }
+  if (!forceRefresh) {
+    if (!templatesRefreshPromise) {
+      templatesRefreshPromise = fetchAndCacheTemplates(token).finally(() => {
+        templatesRefreshPromise = null;
+      });
+    }
+    if (cachedTemplates) return cachedTemplates;
+    // On cold start, use DEFAULT_SMS_TEMPLATES immediately so OTP/SMS is never delayed by Firestore!
+    return DEFAULT_SMS_TEMPLATES;
+  }
+  return fetchAndCacheTemplates(token);
 }
 
 function normalizeYemenPhone(raw) {
