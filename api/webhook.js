@@ -7,46 +7,11 @@
  */
 
 import crypto from 'crypto';
+import { getFirebaseConfig, getFcmConfig, getStarMobileConfig } from './_env.js';
 
-const FIREBASE_CONFIG = {
-  projectId: 'al-qahoum',
-  apiKey: 'AIzaSyDGni5MZHZTzmenWIL5qJQf-eJym86l6ec',
-  baseUrl: 'https://firestore.googleapis.com/v1/projects/al-qahoum/databases/(default)/documents'
-};
-
-// إعدادات ومفاتيح إرسال الإشعارات السحابية الرسمية FCM V1 (لإيقاظ أجهزة أندرويد حتى لو كان التطبيق مغلقاً وبـ 0 قراءة فايربيس)
-const FCM_CONFIG = {
-  projectId: 'al-qahoum',
-  clientEmail: 'firebase-adminsdk-fbsvc@al-qahoum.iam.gserviceaccount.com',
-  privateKey: `-----BEGIN PRIVATE KEY-----
-MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDJKHCp23QDNxgJ
-yY47GZQK4ypcyZQ0HFk05FwvqSxbU3oS+ozsNLjsGKMOjeAEKA4cgjtGCg0IJTjC
-MflDck4QkyfT0N6X0A+PLKarFUQqJ4cy0+csVQ9bNNvESvufikgcmP64JSzsnx6Z
-KE/aH4+TjlL0t0r8urLlN0usrM7GzjpuuMAYFXVuLTDptCW9iAXwuzamb+mIqnER
-enizLYQZPvid3oFtUDNPUJUyjLCvmb3d38gaemkxhsEWQ0HeT8D+3p96NJv5/nt1
-DWUmXxwL5lIN44f+m7wIzz8t0Uw6syXvSRGfzNymz+e3+PrWPoEAjhfLz2U43VO6
-wTKP23vfAgMBAAECggEAL5AoU4FYRQpZ3LaTstWxc4GTGq1vJYMudJsqUPqnSlDK
-pIIpoBA3SVvp8h8JwPHXpFYGveDShAKJESHP1mrImpKw8ByLBUpk422jWwCERZNj
-HFmOZ6UVJHOzIw63wFlqA5kJYXEo1iopif1GJEUiJbmZU9OjH27lrd0NP578pXTi
-QYH8mOhgLcr4+TNXlWmOlbbN52sjwFJrJ8xrlYtMm2iXd/p/wBkTdvqhgvYEqgF4
-2aCqbVSi4lOf7iFHF7i0ykou5l07un6MYMMg1ceoxofYonC2pOk0n+r6J93a8FW3
-mcbwCBhHCf/x7dUm++gfN8Nj8Pzo0yhMO+IS+kY3wQKBgQDyLJQgzvsFCMOWwZZ7
-ESCVrcr6pAxyfOCim3QTyBhmTkda2nuBcR6uQedvCRtMX2rylruD5w1oatN5w6tt
-bYAaYD9uF1DWapzADhOTYACR5fucB3oCOEBUh5dLq4njZMW7Kz0JTg0jCN0UrBGj
-xgjLvF1pmXz0XE7pE+TFap6RbQKBgQDUpGb/2VfggDCHMD0byuo2yFWLNFQ2wfB5
-DAmCn18Xmj7N/kyJZFMHwsUgYvERUHpYHNMNHzhmB7/L/EVGFZ80YZRV/Ib1aFsk
-e7vO/AT090DDVfO/ThdQnznmPuAkzTGdQq71s0e8OP4gImL3GGsuueeIdS66FC2u
-6Twhm8S++wKBgBVsyDYW2bJaUiN2QP/mRgG3/GssNEW0spLwOda+Lxpt9nYdOiv7
-fAFipzz1i0q4blfD6hcDS/Ze7RKqsvHdbCXpOfNdcLNnfzKmjCjPp31A4X+uUab8
-nwRbcpEpPeu2MKAcdSvrkdH1qMl5Z54bmQ+dPI5pG9rqh7irH+QvSJQJAoGBAM7p
-hpwwxjTbJ910UBIqOgvClpLVAZki0DdJQjvLjoFuAuz5JUqPx8eGe8DO5hpeAB6b
-NbbQCVYm9jesq0/OHFOhG/Erv7sup3lxuUdorf4cVfV9PqiJeWBm/7UOu5az4DJR
-P+QvZn89yfJE453jMfCOz0BWHnjMx8Mqiut9Ik5fAoGBANWNqCXAob1pUnh9jc7K
-BoJ1d/5pHw0G3FHpz05AyphQy8gn1Kt+hsVXIxsV0r88amKHtvIJ0klaU7tZnRqp
-KiL8mOmR2G1vOFdwUi+uyTsHgvVMCcAJ3+vZJyo0mhl4xIfhgVR0BKLEG7iVoq4Y
-3+Igewc3NgGCdTuVeCmhDhsO
------END PRIVATE KEY-----`
-};
+const FIREBASE_CONFIG = getFirebaseConfig();
+const FCM_CONFIG = getFcmConfig();
+const STAR_MOBILE_CONFIG = getStarMobileConfig();
 
 let cachedFcmToken = null;
 let cachedFcmTokenExpiry = 0;
@@ -909,11 +874,11 @@ export default async function handler(req, res) {
     // إذا لم تتوفر حالة صريحة في الطلب، نستعلم عن الحالة من ستار موبايل مباشرة
     if ((!status && !readiness) && transid) {
       try {
-        const starRes = await fetch('https://star26.vercel.app/api/telecom', {
+        const starRes = await fetch(STAR_MOBILE_CONFIG.telecomUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            apiKey: 'star_27cwiz9sw1ehc7t38svv9am',
+            apiKey: STAR_MOBILE_CONFIG.apiKey,
             action: 'status',
             transid: transid
           })
