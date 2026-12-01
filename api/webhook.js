@@ -627,8 +627,20 @@ export default async function handler(req, res) {
     // حذف حساب المستخدم نهائياً من Firebase Authentication ومسح مستنداته وسجلاته من Firestore معاً بأسرع وقت
     if (action === 'admin_delete_user') {
       const deleteUid = String(payload.uid || query.uid || payload.userId || query.userId || '').trim();
-      if (!deleteUid) {
-        return res.status(400).json({ success: false, message: 'Missing uid parameter' });
+      const requestId = String(payload.requestId || query.requestId || '').trim();
+      if (!deleteUid || !requestId) {
+        return res.status(400).json({ success: false, message: 'Missing uid or requestId parameter' });
+      }
+
+      const deletionArchive = await getFirestoreDoc('deleted_accounts/archive');
+      const matchingRequest = Array.isArray(deletionArchive?.list)
+        ? deletionArchive.list.find(item =>
+          String(item?.requestId || '') === requestId &&
+          String(item?.userId || '') === deleteUid &&
+          String(item?.status || '') === 'pending')
+        : null;
+      if (!matchingRequest) {
+        return res.status(403).json({ success: false, message: 'No matching pending deletion request' });
       }
 
       console.log(`[Admin Delete User] Processing simultaneous deletion for UID: ${deleteUid}`);
@@ -708,6 +720,22 @@ export default async function handler(req, res) {
         docStatus,
         message: `User ${deleteUid} and documents deleted simultaneously`
       });
+    }
+
+    if (action === 'admin_account_deletion_request') {
+      const userName = String(payload.userName || 'عميل').trim();
+      const accountNumber = String(payload.accountNumber || '').trim();
+      await sendFcmPushToAdmin({
+        title: 'طلب حذف حساب جديد',
+        body: `طلب حذف حساب من ${userName}${accountNumber ? ` (${accountNumber})` : ''}`,
+        type: 'account_deletion_request',
+        data: {
+          userId: String(payload.userId || ''),
+          requestId: String(payload.requestId || ''),
+          accountNumber,
+        },
+      });
+      return res.status(200).json({ success: true, message: 'Deletion request alert sent' });
     }
 
     // توجيه التنبيهات الفورية المباشرة للإدارة (دعم فني / إيداعات / شبكات)
