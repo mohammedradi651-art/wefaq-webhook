@@ -8,6 +8,7 @@
 
 import crypto from 'crypto';
 import { getFirebaseConfig, getFcmConfig, getStarMobileConfig } from './_env.js';
+import { verifyFirebaseIdToken, isAdminAuthorized } from './_auth.js';
 
 const FIREBASE_CONFIG = getFirebaseConfig();
 const FCM_CONFIG = getFcmConfig();
@@ -825,6 +826,9 @@ export default async function handler(req, res) {
     }
 
     if (action === 'broadcast_to_users') {
+      if (!isAdminAuthorized(req)) {
+        return res.status(401).json({ success: false, message: 'Unauthorized broadcast' });
+      }
       const bTitle = String(payload.title || query.title || 'إشعار عام').trim();
       const bBody = String(payload.body || query.body || '').trim();
       await sendFcmPushToAllUsers({ title: bTitle, body: bBody });
@@ -832,6 +836,11 @@ export default async function handler(req, res) {
     }
 
     if (action === 'send_user_push') {
+      const adminOk = isAdminAuthorized(req);
+      const userOk = adminOk ? true : Boolean(await verifyFirebaseIdToken(req));
+      if (!userOk) {
+        return res.status(401).json({ success: false, message: 'Unauthorized push' });
+      }
       const pToken = String(payload.token || query.token || '').trim();
       const pTitle = String(payload.title || query.title || 'إشعار جديد').trim();
       const pBody = String(payload.body || query.body || '').trim();

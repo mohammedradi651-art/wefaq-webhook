@@ -6,6 +6,7 @@
 
 import crypto from 'crypto';
 import { getFirebaseConfig, getFcmConfig } from './_env.js';
+import { verifyFirebaseIdToken, isAdminAuthorized } from './_auth.js';
 
 const { projectId: FIREBASE_PROJECT_ID, baseUrl: FIRESTORE_BASE } = getFirebaseConfig();
 const FCM_CONFIG = getFcmConfig();
@@ -264,15 +265,33 @@ export default async function handler(req, res) {
     }
 
     if (body.action === 'refresh_cache') {
+      if (!isAdminAuthorized(req)) {
+        return res.status(401).json({ success: false, error: 'Unauthorized' });
+      }
       const templates = await getTemplatesCached(token, true);
       return res.status(200).json({ success: true, refreshed: true, templates });
     }
 
+    const templateKey = String(body.templateKey || '').trim();
+    const customMessage = String(body.customMessage || '').trim();
+    const isOtpTemplate =
+      (templateKey === 'signup_otp' || templateKey === 'forgot_otp') &&
+      !customMessage &&
+      /^\d{4,6}$/.test(String(body.vars?.code || ''));
+
+    if (!isOtpTemplate) {
+      const adminOk = isAdminAuthorized(req);
+      const userOk = adminOk ? true : Boolean(await verifyFirebaseIdToken(req));
+      if (!userOk) {
+        return res.status(401).json({ success: false, error: 'Unauthorized SMS dispatch' });
+      }
+    }
+
     const result = await dispatchSmsViaAdmin({
-      templateKey: String(body.templateKey || '').trim(),
+      templateKey,
       phone: String(body.phone || body.to || '').trim(),
       vars: body.vars && typeof body.vars === 'object' ? body.vars : {},
-      customMessage: String(body.customMessage || '').trim(),
+      customMessage,
       accessToken: token,
     });
 
