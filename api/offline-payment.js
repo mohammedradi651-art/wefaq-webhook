@@ -20,6 +20,32 @@ let cachedToken = null;
 let cachedTokenExp = 0;
 let cachedAppConfig = null;
 let cachedAppConfigAt = 0;
+let cachedExtNetworks = null;
+let cachedExtNetworksAt = 0;
+
+async function resolveExternalNetworkName(extUrl, networkId) {
+  try {
+    if (!cachedExtNetworks || Date.now() - cachedExtNetworksAt > 5 * 60 * 1000) {
+      const res = await fetch(extUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${TELECOM_API_KEY}`,
+        },
+        body: JSON.stringify({ action: 'list_networks' }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(json.data)) {
+        cachedExtNetworks = json.data;
+        cachedExtNetworksAt = Date.now();
+      }
+    }
+    const hit = (cachedExtNetworks || []).find((n) => String(n?.id) === String(networkId));
+    return hit?.name ? String(hit.name) : '';
+  } catch (_) {
+    return '';
+  }
+}
 
 function yemenIsoNow() {
   const yemenMs = Date.now() + 3 * 60 * 60 * 1000;
@@ -512,7 +538,7 @@ async function handleNetworkCardSms({ parsed, user, senderPhone, rawCode, token 
     const extUrl = new URL('/api/external/v1/networks', TELECOM_ENDPOINT).toString();
     let extOk = false;
     let extCardNo = '';
-    let extNetName = networkName;
+    let extNetName = (await resolveExternalNetworkName(extUrl, parsed.networkId)) || networkName;
     let extClassName = defaultClassName;
     let extErrMsg = '';
     try {
