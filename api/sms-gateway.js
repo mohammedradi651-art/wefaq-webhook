@@ -22,6 +22,11 @@ export const DEFAULT_SMS_TEMPLATES = {
     label: 'رمز التحقق — نسيت كلمة السر',
     text: 'رمز التحقق الخاص بك هو: {code}\nيرجى عدم مشاركة الرمز مع أي شخص',
   },
+  device_verify_otp: {
+    enabled: true,
+    label: 'رمز التحقق — تأكيد جهاز جديد',
+    text: 'رمز التحقق الخاص بك هو: {code}\nيرجى عدم مشاركة الرمز مع أي شخص',
+  },
   agent_enabled: {
     enabled: true,
     label: 'تفعيل خدمة الوكيل',
@@ -185,7 +190,7 @@ function formatTemplateText(templateText, vars = {}) {
   return out.trim();
 }
 
-export async function dispatchSmsViaAdmin({
+export export async function dispatchSmsViaAdmin({
   templateKey,
   phone,
   vars = {},
