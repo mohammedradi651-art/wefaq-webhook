@@ -111,6 +111,11 @@ function roundMoney(n) {
   return Math.round(Number(n) * 100) / 100;
 }
 
+function yemenIsoNow() {
+  const yemenMs = Date.now() + 3 * 60 * 60 * 1000;
+  return new Date(yemenMs).toISOString().replace('Z', '+03:00');
+}
+
 function isSuspendedUser(data) {
   return data?.isSuspended === true || data?.status === 'suspended';
 }
@@ -235,7 +240,7 @@ function buildHistoryEntry({
     a: amount,
     pb: previousBalance,
     nb: newBalance,
-    d: new Date().toISOString(),
+    d: yemenIsoNow(),
     s: status,
     r: readiness,
   };

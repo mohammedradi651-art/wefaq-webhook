@@ -21,6 +21,16 @@ let cachedTokenExp = 0;
 let cachedAppConfig = null;
 let cachedAppConfigAt = 0;
 
+function yemenIsoNow() {
+  const yemenMs = Date.now() + 3 * 60 * 60 * 1000;
+  return new Date(yemenMs).toISOString().replace('Z', '+03:00');
+}
+
+function yemenReadableNow() {
+  const yemenMs = Date.now() + 3 * 60 * 60 * 1000;
+  return new Date(yemenMs).toISOString().slice(0, 19).replace('T', ' ');
+}
+
 async function getAppConfigCached(token) {
   if (cachedAppConfig && Date.now() - cachedAppConfigAt < 60 * 1000) {
     return cachedAppConfig;
@@ -436,7 +446,7 @@ async function handleNetworkCardSms({ parsed, user, senderPhone, rawCode, token 
       a: price,
       pb: prevBalance,
       nb: prevBalance,
-      d: new Date().toISOString(),
+      d: yemenIsoNow(),
       s: 'failed',
       r: 'غير جاهز',
       net: networkName,
@@ -452,7 +462,7 @@ async function handleNetworkCardSms({ parsed, user, senderPhone, rawCode, token 
       amount: price,
       success: false,
       reason: 'الرصيد غير كافٍ',
-      time: new Date().toISOString(),
+      time: yemenReadableNow(),
       transid,
     }, token);
     await dispatchSmsViaAdmin({
@@ -484,7 +494,7 @@ async function handleNetworkCardSms({ parsed, user, senderPhone, rawCode, token 
       a: price,
       pb: prevBalance,
       nb: prevBalance,
-      d: new Date().toISOString(),
+      d: yemenIsoNow(),
       s: 'failed',
       r: 'غير جاهز',
       net: networkName,
@@ -500,7 +510,7 @@ async function handleNetworkCardSms({ parsed, user, senderPhone, rawCode, token 
       amount: price,
       success: false,
       reason: 'نفذت الكروت من هذه الفئة',
-      time: new Date().toISOString(),
+      time: yemenReadableNow(),
       transid,
     }, token);
     await dispatchSmsViaAdmin({
@@ -516,7 +526,7 @@ async function handleNetworkCardSms({ parsed, user, senderPhone, rawCode, token 
   const className = String(card.categoryName ?? card.name ?? defaultClassName);
   card.u = true;
   card.isUsed = true;
-  card.soldAt = new Date().toISOString();
+  card.soldAt = yemenIsoNow();
   cards[idx] = card;
 
   const newBalance = Math.round((prevBalance - price) * 100) / 100;
@@ -529,7 +539,7 @@ async function handleNetworkCardSms({ parsed, user, senderPhone, rawCode, token 
     a: price,
     pb: prevBalance,
     nb: newBalance,
-    d: new Date().toISOString(),
+    d: yemenIsoNow(),
     s: 'completed',
     r: 'جاهز',
     net: networkName,
@@ -547,7 +557,7 @@ async function handleNetworkCardSms({ parsed, user, senderPhone, rawCode, token 
     success: true,
     pending: false,
     reason: `تم تسليم الكرت: ${cardNo}`,
-    time: new Date().toISOString(),
+    time: yemenReadableNow(),
     newBalance,
     transid,
   }, token);
@@ -667,7 +677,7 @@ export default async function handler(req, res) {
         a: parsed.amount,
         pb: prevBal,
         nb: prevBal,
-        d: new Date().toISOString(),
+        d: yemenIsoNow(),
         s: 'failed',
         r: 'غير جاهز',
         net: parsed.label,
@@ -713,7 +723,7 @@ export default async function handler(req, res) {
         a: totalRequiredAmount,
         pb: prevBalance,
         nb: prevBalance,
-        d: new Date().toISOString(),
+        d: yemenIsoNow(),
         s: 'failed',
         r: 'غير جاهز',
         net: parsed.label,
@@ -801,7 +811,7 @@ export default async function handler(req, res) {
         a: totalRequiredAmount,
         pb: prevBalance,
         nb: prevBalance,
-        d: new Date().toISOString(),
+        d: yemenIsoNow(),
         s: 'failed',
         r: 'غير جاهز',
         ph: parsed.target,
@@ -816,7 +826,7 @@ export default async function handler(req, res) {
         success: false,
         pending: false,
         reason: providerDesc || 'فشل من المزود (تم إرجاع المبلغ)',
-        time: new Date().toISOString(),
+        time: yemenReadableNow(),
         transid,
       }, token);
       await dispatchSmsViaAdmin({
@@ -840,7 +850,7 @@ export default async function handler(req, res) {
       a: totalRequiredAmount,
       pb: prevBalance,
       nb: newBalance,
-      d: new Date().toISOString(),
+      d: yemenIsoNow(),
       s: txStatus,
       r: txReadiness,
       readiness: txReadiness,
@@ -857,7 +867,7 @@ export default async function handler(req, res) {
       success: true,
       pending: providerPending,
       reason: providerPending ? 'قيد الانتظار' : 'تم التسديد بنجاح',
-      time: new Date().toISOString(),
+      time: yemenReadableNow(),
       newBalance,
       transid,
     }, token);

@@ -17,6 +17,11 @@ const STAR_MOBILE_CONFIG = getStarMobileConfig();
 let cachedFcmToken = null;
 let cachedFcmTokenExpiry = 0;
 
+function yemenIsoNow() {
+  const yemenMs = Date.now() + 3 * 60 * 60 * 1000;
+  return new Date(yemenMs).toISOString().replace('Z', '+03:00');
+}
+
 // توليد توكن الوصول الآمن Google OAuth2 لسيرفرات FCM V1
 async function getFcmAccessToken() {
   const now = Math.floor(Date.now() / 1000);
@@ -500,7 +505,7 @@ async function updateHistoryDoc(uid, transid, mobile, newStatus, providerMessage
 
     await patchFirestoreDoc(`users/${uid}/transactions/history`, {
       list: updatedList,
-      lastUpdated: new Date().toISOString()
+      lastUpdated: yemenIsoNow()
     });
 
     return {
@@ -538,7 +543,7 @@ async function sendCustomerAppNotification(
         type: type,
         transid: String(transid || ''),
         isRead: false,
-        createdAt: new Date().toISOString()
+        createdAt: yemenIsoNow()
       };
 
       notifList.unshift(newNotif);
@@ -550,7 +555,7 @@ async function sendCustomerAppNotification(
         userId: uid,
         notifications: notifList,
         unreadCount: unreadCount,
-        updatedAt: new Date().toISOString()
+        updatedAt: yemenIsoNow()
       });
     }
 
@@ -614,13 +619,13 @@ export default async function handler(req, res) {
           ? {
               ...item,
               status: 'deleting',
-              deletionStartedAt: new Date().toISOString()
+              deletionStartedAt: yemenIsoNow()
             }
           : item
       );
       if (!await patchFirestoreDoc('deleted_accounts/archive', {
         list: claimedRequests,
-        lastUpdated: new Date().toISOString()
+        lastUpdated: yemenIsoNow()
       })) {
         return res.status(500).json({ success: false, message: 'Could not mark deletion request as processing' });
       }
