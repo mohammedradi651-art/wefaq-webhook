@@ -8,7 +8,7 @@
 
 import crypto from 'crypto';
 import { getFirebaseConfig, getFcmConfig, getStarMobileConfig } from './_env.js';
-import { verifyFirebaseIdToken, isAdminAuthorized } from './_auth.js';
+import { verifyFirebaseIdToken, isAdminAuthorized, verifyOtpResetToken } from './_auth.js';
 
 const FIREBASE_CONFIG = getFirebaseConfig();
 const FCM_CONFIG = getFcmConfig();
@@ -709,6 +709,23 @@ export default async function handler(req, res) {
       const targetEmailInput = String(payload.email || query.email || '').trim();
       const targetPhoneInput = String(payload.phone || query.phone || '').trim();
       const newPassword = String(payload.newPassword || query.newPassword || '').trim();
+      const otpCode = String(payload.otpCode || '').trim();
+      const otpToken = String(payload.otpToken || '').trim();
+
+      if (!isAdminAuthorized(req)) {
+        const phoneForVerify = targetPhoneInput || targetEmailInput.split('@')[0];
+        const otpOk = verifyOtpResetToken({
+          token: otpToken,
+          phone: phoneForVerify,
+          code: otpCode,
+        });
+        if (!otpOk) {
+          return res.status(401).json({
+            success: false,
+            message: 'رمز التحقق غير صالح أو منتهي الصلاحية، يرجى طلب رمز جديد.',
+          });
+        }
+      }
 
       if (!newPassword || newPassword.length < 6) {
         return res.status(400).json({ success: false, message: 'New password must be at least 6 characters' });

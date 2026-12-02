@@ -74,3 +74,57 @@ export function isAdminAuthorized(req) {
   }
   return false;
 }
+
+function normalizePhoneTail(raw) {
+  const digits = String(raw || '').replace(/[^\d]/g, '');
+  if (digits.length >= 9) return digits.slice(-9);
+  return digits;
+}
+
+export function signOtpResetToken({ phone, code }) {
+  const { adminWebhookSecret, bankWebhookSecret } = getSecrets();
+  const secret = adminWebhookSecret || bankWebhookSecret;
+  if (!secret) return '';
+  const payload = {
+    p: normalizePhoneTail(phone),
+    h: crypto.createHash('sha256').update(String(code || '').trim()).digest('hex'),
+    exp: Date.now() + 10 * 60 * 1000,
+  };
+  const data = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(data).digest('base64url');
+  return `${data}.${sig}`;
+}
+
+export function verifyOtpResetToken({ token, phone, code }) {
+  if (!token || typeof token !== 'string' || !token.includes('.')) return false;
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [data, sig] = parts;
+  const { adminWebhookSecret, bankWebhookSecret } = getSecrets();
+  const secret = adminWebhookSecret || bankWebhookSecret;
+  if (!secret) return false;
+
+  const expectedSig = crypto
+    .createHmac('sha256', secret)
+    .update(data)
+    .digest('base64url');
+  if (sig.length !== expectedSig.length) return false;
+  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig))) {
+    return false;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(data, 'base64url').toString('utf8'));
+    if (!parsed || !parsed.exp || Date.now() > parsed.exp) return false;
+    const expectedHash = crypto
+      .createHash('sha256')
+      .update(String(code || '').trim())
+      .digest('hex');
+    if (parsed.h !== expectedHash) return false;
+    const reqPhone = normalizePhoneTail(phone);
+    if (!reqPhone || parsed.p !== reqPhone) return false;
+    return true;
+  } catch (_) {
+    return false;
+  }
+}

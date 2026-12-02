@@ -6,7 +6,7 @@
 
 import crypto from 'crypto';
 import { getFirebaseConfig, getFcmConfig } from './_env.js';
-import { verifyFirebaseIdToken, isAdminAuthorized } from './_auth.js';
+import { verifyFirebaseIdToken, isAdminAuthorized, signOtpResetToken } from './_auth.js';
 
 const { projectId: FIREBASE_PROJECT_ID, baseUrl: FIRESTORE_BASE } = getFirebaseConfig();
 const FCM_CONFIG = getFcmConfig();
@@ -294,6 +294,13 @@ export default async function handler(req, res) {
       customMessage,
       accessToken: token,
     });
+
+    if (result?.success && templateKey === 'forgot_otp') {
+      result.otpToken = signOtpResetToken({
+        phone: result.to,
+        code: body.vars?.code,
+      });
+    }
 
     return res.status(200).json(result);
   } catch (err) {
