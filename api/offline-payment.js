@@ -296,15 +296,42 @@ function parseOfflinePayload(raw) {
     return null;
   }
 
-  // 2) التوكن البنكي المشفر للاتصالات
+  // 2) التوكن البنكي المشفر (للاتصالات أو كروت الشبكات)
   if (text.startsWith('##@')) {
     const parts = text.split('@');
     if (parts.length >= 8) {
       const hash = parts[1];
       const timestamp = Number(parts[2]);
-      const target = normalizePhone9(parts[3]);
+      const rawTarget = String(parts[3] || '');
+      const target = normalizePhone9(rawTarget);
       const amount = Number(parts[4]);
       const serviceKey = String(parts[5] || '').toUpperCase();
+
+      // توكن كروت الشبكات المحصّن: ##@{hash}@{ts}@{target}@{price}@CARD@{isExternal}@{networkId}@{classId}
+      if (serviceKey === 'CARD' && parts.length >= 9) {
+        const extFlag = parts[6] === 'Y' ? 'Y' : 'N';
+        const networkId = String(parts[7] || '').trim().replace(/^local_/, '');
+        const classId = String(parts[8] || '').trim();
+        const cleanAmt = amount == Math.floor(amount) ? String(amount) : amount.toFixed(2);
+        const cleanTarget = rawTarget.replace(/[^\d]/g, '');
+        const rawForSign = `${TOKEN_SECRET}|${timestamp}|${cleanTarget}|${cleanAmt}|CARD|${extFlag}|${networkId}|${classId}`;
+        const expectedHash = crypto.createHash('md5').update(rawForSign).digest('hex');
+        if (hash.toLowerCase() !== expectedHash.toLowerCase()) {
+          return { error: 'invalid_signature' };
+        }
+        if (!networkId || !classId || !Number.isFinite(amount) || amount <= 0) return null;
+        return {
+          kind: 'card',
+          isExternal: extFlag === 'Y',
+          networkId,
+          classId,
+          amount,
+          target,
+          label: 'شراء كرت شبكة',
+          timestamp,
+        };
+      }
+
       const isPackage = parts[6] === 'Y';
       const isNorth = parts[7] === 'Y';
       const isFawry = parts[8] === 'Y';
@@ -426,17 +453,22 @@ async function handleNetworkCardSms({ parsed, user, senderPhone, rawCode, token 
   const prevBalance = Number(user.balance || 0);
   const transid = `${Date.now().toString().slice(-8)}${Math.floor(1000 + Math.random() * 9000)}`;
 
-  const netDoc = await fsGetDoc(`users/${parsed.networkId}/local_networks/${parsed.networkId}`, token);
-  const networkName = String(netDoc?.name || netDoc?.networkName || 'شبكة محلية');
-  const netClasses = Array.isArray(netDoc?.classes) ? netDoc.classes : [];
-  const matchedClassObj = netClasses.find((cl) => Number(cl?.price ?? 0) === basePrice);
+  const netDoc = parsed.isExternal
+    ? null
+    : await fsGetDoc(`users/${parsed.networkId}/local_networks/${parsed.networkId}`, token);
+  const networkName = String(netDoc?.name || netDoc?.networkName || (parsed.isExternal ? 'شبكة المزود' : 'شبكة محلية'));
+  const netClasses = Array.isArray(netDoc?.classes) ? netDoc.classes : (Array.isArray(netDoc?.categories) ? netDoc.categories : []);
+  const matchedClassObj = netClasses.find((cl) =>
+    (parsed.classId && String(cl?.id || '') === parsed.classId) || Number(cl?.price ?? 0) === basePrice
+  );
   const defaultClassName = String(matchedClassObj?.name || `فئة ${basePrice}`);
-  const matchingClassIds = new Set(
-    netClasses
+  const matchingClassIds = new Set([
+    ...(parsed.classId ? [parsed.classId] : []),
+    ...netClasses
       .filter((cl) => Number(cl?.price ?? 0) === basePrice)
       .map((cl) => String(cl?.id || cl?.name || '').trim())
-      .filter(Boolean)
-  );
+      .filter(Boolean),
+  ]);
 
   if (prevBalance < price || prevBalance <= 0) {
     const msg = `عذراً، رصيدك الحالي (${prevBalance} ر.ي) غير كافٍ لشراء بطاقة ${networkName} بقيمة ${price} ر.ي.`;
@@ -471,6 +503,132 @@ async function handleNetworkCardSms({ parsed, user, senderPhone, rawCode, token 
       customMessage: msg,
     }).catch(() => null);
     return { status: 200, body: { success: false, reason: 'insufficient_balance' } };
+  }
+
+  if (parsed.isExternal) {
+    const newBalance = Math.round((prevBalance - price) * 100) / 100;
+    await fsSetDoc(`users/${user.uid}`, { balance: newBalance }, token, ['balance']);
+
+    const extUrl = new URL('/api/external/v1/networks', TELECOM_ENDPOINT).toString();
+    let extOk = false;
+    let extCardNo = '';
+    let extNetName = networkName;
+    let extClassName = defaultClassName;
+    let extErrMsg = '';
+    try {
+      const extRes = await fetch(extUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${TELECOM_API_KEY}`,
+        },
+        body: JSON.stringify({
+          action: 'order',
+          networkId: parsed.networkId,
+          classId: parsed.classId,
+          mobile: senderPhone,
+        }),
+      });
+      const extJson = await extRes.json().catch(() => ({}));
+      extOk = extRes.ok && extJson.success === true && Boolean(extJson.data?.cardNumber);
+      if (extOk) {
+        extCardNo = String(extJson.data.cardNumber);
+        if (extJson.data?.networkName) extNetName = String(extJson.data.networkName);
+        if (extJson.data?.className) extClassName = String(extJson.data.className);
+      } else {
+        extErrMsg = String(extJson.message || extJson.error || 'تعذر شراء الكرت من المزود');
+      }
+    } catch (e) {
+      extErrMsg = e.message || 'network_error';
+    }
+
+    if (!extOk) {
+      await fsSetDoc(`users/${user.uid}`, { balance: prevBalance }, token, ['balance']);
+      await appendUserHistory(user.uid, {
+        id: transid,
+        t: 'شراء كرت شبكة',
+        a: price,
+        pb: prevBalance,
+        nb: prevBalance,
+        d: yemenIsoNow(),
+        s: 'failed',
+        r: 'غير جاهز',
+        net: extNetName,
+        cat: extClassName,
+        ph: parsed.target || senderPhone,
+        note: `${extNetName} - ${extClassName} (${extErrMsg})`,
+      }, token);
+      await appendAdminOfflineLog({
+        senderPhone,
+        rawCode,
+        service: `${extNetName} - ${extClassName}`,
+        target: parsed.target || senderPhone,
+        amount: price,
+        success: false,
+        reason: extErrMsg,
+        time: yemenReadableNow(),
+        transid,
+      }, token);
+      await dispatchSmsViaAdmin({
+        templateKey: 'offline_failed',
+        phone: senderPhone,
+        customMessage: `تعذر شراء كرت شبكة (${extClassName}). ${extErrMsg} (تم إرجاع المبلغ لرصيدك).`,
+      }).catch(() => null);
+      return { status: 200, body: { success: false, refunded: true, error: extErrMsg } };
+    }
+
+    await appendUserHistory(user.uid, {
+      id: transid,
+      t: 'شراء كرت شبكة',
+      a: price,
+      pb: prevBalance,
+      nb: newBalance,
+      d: yemenIsoNow(),
+      s: 'completed',
+      r: 'جاهز',
+      net: extNetName,
+      cat: extClassName,
+      card: extCardNo,
+      ph: parsed.target || senderPhone,
+      note: `${extNetName} - ${extClassName}`,
+    }, token);
+    await appendAdminOfflineLog({
+      senderPhone,
+      rawCode,
+      service: `${extNetName} - ${extClassName}`,
+      target: parsed.target || senderPhone,
+      amount: price,
+      success: true,
+      pending: false,
+      reason: `تم تسليم الكرت: ${extCardNo}`,
+      time: yemenReadableNow(),
+      newBalance,
+      transid,
+    }, token);
+    const smsRecipient = parsed.target || senderPhone;
+    await dispatchSmsViaAdmin({
+      templateKey: 'network_card',
+      phone: smsRecipient,
+      vars: {
+        network: extNetName,
+        card: extCardNo,
+        amount: price,
+        balance: newBalance,
+      },
+    }).catch(() => null);
+
+    return {
+      status: 200,
+      body: {
+        success: true,
+        transid,
+        service: extNetName,
+        target: smsRecipient,
+        amount: price,
+        cardNumber: extCardNo,
+        newBalance,
+      },
+    };
   }
 
   const cardsDocPath = `users/${parsed.networkId}/local_networks/${parsed.networkId}/cards_data/cards`;
@@ -625,7 +783,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: false, reason: 'invalid_signature' });
     }
 
-    if (parsed.kind === 'telecom') {
+    if (parsed.timestamp) {
       const tokenTime = parsed.timestamp || smsTimestampMs || Date.now();
       if (Date.now() - tokenTime > 5 * 60 * 1000) {
         await dispatchSmsViaAdmin({
