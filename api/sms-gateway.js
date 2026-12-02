@@ -190,7 +190,7 @@ function formatTemplateText(templateText, vars = {}) {
   return out.trim();
 }
 
-export export async function dispatchSmsViaAdmin({
+export async function dispatchSmsViaAdmin({
   templateKey,
   phone,
   vars = {},
