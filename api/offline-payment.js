@@ -204,7 +204,7 @@ function parseOfflinePayload(raw) {
   if (text.toUpperCase().startsWith('CARD*')) {
     const parts = text.split('*').map((p) => p.trim());
     if (parts.length >= 3) {
-      const networkId = parts[1];
+      const networkId = parts[1].replace(/^local_/, '');
       const price = Number(parts[2]);
       const targetPhone = parts[3] ? normalizePhone9(parts[3]) : '';
       if (!networkId || !Number.isFinite(price) || price <= 0) return null;
@@ -213,7 +213,7 @@ function parseOfflinePayload(raw) {
         networkId,
         amount: price,
         target: targetPhone,
-        label: 'بطاقة شبكة',
+        label: 'شراء كرت شبكة',
       };
     }
     return null;
@@ -255,23 +255,20 @@ function parseOfflinePayload(raw) {
         return { error: 'invalid_signature' };
       }
 
-      let label = 'تسديد رصيد';
+      let label = 'يمن موبايل';
+      let itemCategory = isPackage ? 'باقة' : (isFawry ? 'فوري' : 'رصيد');
       let service = 'yemen';
       if (serviceKey === 'YM') {
         service = isNorth ? 'yemen_north' : 'yemen';
-        if (isPackage) {
-          label = isNorth ? 'يمن موبايل (الشمال) - باقات' : 'يمن موبايل - باقات';
-        } else if (isFawry) {
-          label = isNorth ? 'يمن موبايل (الشمال) - فوري' : 'يمن موبايل - فوري';
-        } else {
-          label = isNorth ? 'يمن موبايل (الشمال)' : 'يمن موبايل';
-        }
+        label = isNorth ? 'يمن موبايل (بوابة الشمال)' : 'يمن موبايل';
       } else if (serviceKey === '4G') {
         service = 'yem4g';
-        label = isPackage ? 'يمن فورجي - باقات' : 'يمن فورجي';
+        label = 'يمن فورجي';
+        itemCategory = isPackage ? 'باقة' : 'رصيد';
       } else if (serviceKey === 'NET') {
         service = 'post';
-        label = 'الهاتف والإنترنت الأرضي';
+        label = 'الإنترنت الأرضي';
+        itemCategory = 'سداد فاتورة';
       } else {
         return null;
       }
@@ -280,6 +277,7 @@ function parseOfflinePayload(raw) {
         kind: 'telecom',
         service,
         label,
+        itemCategory,
         target,
         amount,
         isPackage,
@@ -299,10 +297,10 @@ function parseOfflinePayload(raw) {
     const amount = Number(legacyParts[2]);
     if (!target || !amount || amount <= 0) return null;
 
-    if (prefix === 'YM') return { kind: 'telecom', service: 'yemen', label: 'يمن موبايل', target, amount, isPackage: false, isNorth: false, isFawry: false, offerId: '' };
-    if (prefix === 'YMN') return { kind: 'telecom', service: 'yemen_north', label: 'يمن موبايل (الشمال)', target, amount, isPackage: false, isNorth: true, isFawry: false, offerId: '' };
-    if (prefix === '4G') return { kind: 'telecom', service: 'yem4g', label: 'يمن فورجي', target, amount, isPackage: false, isNorth: false, isFawry: false, offerId: '' };
-    if (prefix === 'NET') return { kind: 'telecom', service: 'post', label: 'الهاتف والإنترنت الأرضي', target, amount, isPackage: false, isNorth: false, isFawry: false, offerId: '' };
+    if (prefix === 'YM') return { kind: 'telecom', service: 'yemen', label: 'يمن موبايل', itemCategory: 'رصيد', target, amount, isPackage: false, isNorth: false, isFawry: false, offerId: '' };
+    if (prefix === 'YMN') return { kind: 'telecom', service: 'yemen_north', label: 'يمن موبايل (بوابة الشمال)', itemCategory: 'رصيد', target, amount, isPackage: false, isNorth: true, isFawry: false, offerId: '' };
+    if (prefix === '4G') return { kind: 'telecom', service: 'yem4g', label: 'يمن فورجي', itemCategory: 'رصيد', target, amount, isPackage: false, isNorth: false, isFawry: false, offerId: '' };
+    if (prefix === 'NET') return { kind: 'telecom', service: 'post', label: 'الإنترنت الأرضي', itemCategory: 'سداد فاتورة', target, amount, isPackage: false, isNorth: false, isFawry: false, offerId: '' };
   }
 
   return null;
@@ -348,20 +346,44 @@ async function handleNetworkCardSms({ parsed, user, senderPhone, rawCode, token 
   const prevBalance = Number(user.balance || 0);
   const transid = `${Date.now().toString().slice(-8)}${Math.floor(1000 + Math.random() * 9000)}`;
 
+  const netDoc = await fsGetDoc(`users/${parsed.networkId}/local_networks/${parsed.networkId}`, token);
+  const networkName = String(netDoc?.name || netDoc?.networkName || 'شبكة محلية');
+  const netClasses = Array.isArray(netDoc?.classes) ? netDoc.classes : [];
+  const matchedClassObj = netClasses.find((cl) => Number(cl?.price ?? 0) === price);
+  const defaultClassName = String(matchedClassObj?.name || `فئة ${price}`);
+  const matchingClassIds = new Set(
+    netClasses
+      .filter((cl) => Number(cl?.price ?? 0) === price)
+      .map((cl) => String(cl?.id || cl?.name || '').trim())
+      .filter(Boolean)
+  );
+
   if (prevBalance < price || prevBalance <= 0) {
-    const msg = `عذراً، رصيدك الحالي (${prevBalance} ر.ي) غير كافٍ لشراء بطاقة شبكة بقيمة ${price} ر.ي.`;
+    const msg = `عذراً، رصيدك الحالي (${prevBalance} ر.ي) غير كافٍ لشراء بطاقة ${networkName} بقيمة ${price} ر.ي.`;
     await appendUserHistory(user.uid, {
       id: transid,
-      t: 'شراء كرت شبكة (بدون نت)',
+      t: 'شراء كرت شبكة',
       a: price,
       pb: prevBalance,
       nb: prevBalance,
       d: new Date().toISOString(),
       s: 'failed',
       r: 'غير جاهز',
-      net: 'شبكة محلية',
+      net: networkName,
+      cat: defaultClassName,
       ph: parsed.target || senderPhone,
-      note: 'فشل التسديد بالرسائل: الرصيد غير كافٍ',
+      note: `${networkName} - ${defaultClassName} (فشل: الرصيد غير كافٍ)`,
+    }, token);
+    await appendAdminOfflineLog({
+      senderPhone,
+      rawCode,
+      service: `${networkName} - ${defaultClassName}`,
+      target: parsed.target || senderPhone,
+      amount: price,
+      success: false,
+      reason: 'الرصيد غير كافٍ',
+      time: new Date().toISOString(),
+      transid,
     }, token);
     await dispatchSmsViaAdmin({
       templateKey: 'insufficient_balance',
@@ -371,8 +393,6 @@ async function handleNetworkCardSms({ parsed, user, senderPhone, rawCode, token 
     return { status: 200, body: { success: false, reason: 'insufficient_balance' } };
   }
 
-  const netDoc = await fsGetDoc(`users/${parsed.networkId}/local_networks/${parsed.networkId}`, token);
-  const networkName = String(netDoc?.name || 'شبكة محلية');
   const cardsDocPath = `users/${parsed.networkId}/local_networks/${parsed.networkId}/cards_data/cards`;
   const cardsDoc = await fsGetDoc(cardsDocPath, token);
   const cards = Array.isArray(cardsDoc?.cards) ? [...cardsDoc.cards] : [];
@@ -380,14 +400,17 @@ async function handleNetworkCardSms({ parsed, user, senderPhone, rawCode, token 
   const idx = cards.findIndex((c) => {
     if (!c || typeof c !== 'object') return false;
     const isAvail = c.u !== true && c.isUsed !== true;
+    if (!isAvail) return false;
     const cPrice = Number(c.p ?? c.price ?? 0);
-    return isAvail && cPrice === price;
+    if (cPrice === price) return true;
+    const cCat = String(c.cat ?? c.categoryId ?? c.categoryName ?? '').trim();
+    return cCat && matchingClassIds.has(cCat);
   });
 
   if (idx === -1) {
     await appendUserHistory(user.uid, {
       id: transid,
-      t: 'شراء كرت شبكة (بدون نت)',
+      t: 'شراء كرت شبكة',
       a: price,
       pb: prevBalance,
       nb: prevBalance,
@@ -395,20 +418,32 @@ async function handleNetworkCardSms({ parsed, user, senderPhone, rawCode, token 
       s: 'failed',
       r: 'غير جاهز',
       net: networkName,
+      cat: defaultClassName,
       ph: parsed.target || senderPhone,
-      note: `فشل: نفذت كروت فئة ${price} ريال`,
+      note: `${networkName} - ${defaultClassName} (نفذت الكروت)`,
+    }, token);
+    await appendAdminOfflineLog({
+      senderPhone,
+      rawCode,
+      service: `${networkName} - ${defaultClassName}`,
+      target: parsed.target || senderPhone,
+      amount: price,
+      success: false,
+      reason: 'نفذت الكروت من هذه الفئة',
+      time: new Date().toISOString(),
+      transid,
     }, token);
     await dispatchSmsViaAdmin({
       templateKey: 'offline_failed',
       phone: senderPhone,
-      customMessage: `عذراً، نفذت كروت شبكة ${networkName} فئة ${price} ريال حالياً.`,
+      customMessage: `عذراً، نفذت كروت شبكة ${networkName} (${defaultClassName}) حالياً.`,
     }).catch(() => null);
     return { status: 200, body: { success: false, reason: 'out_of_stock' } };
   }
 
   const card = { ...cards[idx] };
   const cardNo = String(card.c ?? card.cardNo ?? '');
-  const className = String(card.categoryName ?? card.name ?? `فئة ${price}`);
+  const className = String(card.categoryName ?? card.name ?? defaultClassName);
   card.u = true;
   card.isUsed = true;
   card.soldAt = new Date().toISOString();
@@ -420,7 +455,7 @@ async function handleNetworkCardSms({ parsed, user, senderPhone, rawCode, token 
 
   await appendUserHistory(user.uid, {
     id: transid,
-    t: 'شراء كرت شبكة (بدون نت)',
+    t: 'شراء كرت شبكة',
     a: price,
     pb: prevBalance,
     nb: newBalance,
@@ -431,12 +466,12 @@ async function handleNetworkCardSms({ parsed, user, senderPhone, rawCode, token 
     cat: className,
     card: cardNo,
     ph: parsed.target || senderPhone,
-    note: `شراء كرت شبكة بدون إنترنت: ${rawCode}`,
+    note: `${networkName} - ${className}`,
   }, token);
   await appendAdminOfflineLog({
     senderPhone,
     rawCode,
-    service: `بطاقة شبكة (${networkName})`,
+    service: `${networkName} - ${className}`,
     target: parsed.target || senderPhone,
     amount: price,
     success: true,
@@ -671,9 +706,8 @@ export default async function handler(req, res) {
       providerDesc = e.message || 'network_error';
     }
 
-    const opTitle = parsed.isPackage
-      ? (liveSolfa > 0 ? `${parsed.label} (باقة + سلفة)` : `${parsed.label} (بدون نت)`)
-      : `${parsed.label} (بدون نت)`;
+    const itemCat = parsed.itemCategory || (parsed.isPackage ? 'باقة' : 'رصيد');
+    const opTitle = 'سداد فاتورة';
 
     if (!providerOk && !providerPending) {
       // إرجاع الرصيد كاملاً وتسجيل العملية كفاشلة في كشف الحساب
@@ -681,20 +715,22 @@ export default async function handler(req, res) {
       await appendUserHistory(user.uid, {
         id: transid,
         t: opTitle,
+        op: parsed.label,
+        net: parsed.label,
+        cat: itemCat,
         a: totalRequiredAmount,
         pb: prevBalance,
         nb: prevBalance,
         d: new Date().toISOString(),
         s: 'failed',
         r: 'غير جاهز',
-        net: parsed.label,
         ph: parsed.target,
-        note: `فشل التسديد بالرسائل: ${providerDesc} (تم إرجاع المبلغ لرصيدك)`,
+        note: `${parsed.label} - ${itemCat} - ${parsed.target} (${providerDesc || 'فشل التنفيذ'})`,
       }, token);
       await appendAdminOfflineLog({
         senderPhone,
         rawCode,
-        service: parsed.label,
+        service: `${parsed.label} - ${itemCat}`,
         target: parsed.target,
         amount: totalRequiredAmount,
         success: false,
@@ -712,12 +748,15 @@ export default async function handler(req, res) {
     }
 
     const txStatus = providerPending ? 'pending' : 'completed';
-    const txReadiness = providerPending ? 'قيد التنفيذ' : 'جاهز';
+    const txReadiness = providerPending ? 'قيد الانتظار' : 'جاهز';
 
     await appendUserHistory(user.uid, {
       id: transid,
       transid,
       t: opTitle,
+      op: parsed.label,
+      net: parsed.label,
+      cat: itemCat,
       a: totalRequiredAmount,
       pb: prevBalance,
       nb: newBalance,
@@ -725,22 +764,19 @@ export default async function handler(req, res) {
       s: txStatus,
       r: txReadiness,
       readiness: txReadiness,
-      net: parsed.label,
       ph: parsed.target,
       solfaAmount: liveSolfa > 0 ? liveSolfa : null,
-      note: providerPending
-        ? `تسديد بدون إنترنت قيد المعالجة: ${rawCode}`
-        : `تسديد بدون إنترنت: ${rawCode}`,
+      note: `${parsed.label} - ${itemCat} - ${parsed.target}`,
     }, token);
     await appendAdminOfflineLog({
       senderPhone,
       rawCode,
-      service: parsed.label,
+      service: `${parsed.label} - ${itemCat}`,
       target: parsed.target,
       amount: totalRequiredAmount,
       success: true,
       pending: providerPending,
-      reason: providerPending ? 'قيد المعالجة' : 'تم التسديد بنجاح',
+      reason: providerPending ? 'قيد الانتظار' : 'تم التسديد بنجاح',
       time: new Date().toISOString(),
       newBalance,
       transid,
