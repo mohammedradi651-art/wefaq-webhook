@@ -18,6 +18,73 @@ const FCM_CONFIG = getFcmConfig();
 
 let cachedToken = null;
 let cachedTokenExp = 0;
+let cachedAppConfig = null;
+let cachedAppConfigAt = 0;
+
+async function getAppConfigCached(token) {
+  if (cachedAppConfig && Date.now() - cachedAppConfigAt < 60 * 1000) {
+    return cachedAppConfig;
+  }
+  const doc = await fsGetDoc('Lineage/app_config', token);
+  if (doc) {
+    cachedAppConfig = doc;
+    cachedAppConfigAt = Date.now();
+  }
+  return cachedAppConfig || {};
+}
+
+function getRateForService(config, serviceKey, userPhone) {
+  if (!config || typeof config !== 'object') return 0;
+  const phoneDigits = String(userPhone || '').replace(/\D/g, '');
+  const candidateKeys = [serviceKey];
+  if (serviceKey === 'local_networks') {
+    candidateKeys.push('wifi', 'local_networks', 'networks');
+  }
+
+  if (phoneDigits && config.custom_rates && typeof config.custom_rates === 'object') {
+    for (const [rawKey, userRules] of Object.entries(config.custom_rates)) {
+      const keyClean = String(rawKey).replace(/\D/g, '');
+      if (keyClean && phoneDigits.endsWith(keyClean) && userRules && typeof userRules === 'object') {
+        for (const k of candidateKeys) {
+          if (k in userRules && Number(userRules[k]) > 0) {
+            return Number(userRules[k]);
+          }
+        }
+      }
+    }
+  }
+
+  if (phoneDigits && Array.isArray(config.vip_numbers) && config.vip_rates && typeof config.vip_rates === 'object') {
+    const isVip = config.vip_numbers.some((v) => {
+      const vClean = String(v).replace(/\D/g, '');
+      return vClean && phoneDigits.endsWith(vClean);
+    });
+    if (isVip) {
+      for (const k of candidateKeys) {
+        if (k in config.vip_rates && Number(config.vip_rates[k]) > 0) {
+          return Number(config.vip_rates[k]);
+        }
+      }
+    }
+  }
+
+  if (config.rates && typeof config.rates === 'object') {
+    for (const k of candidateKeys) {
+      if (k in config.rates && Number(config.rates[k]) > 0) {
+        return Number(config.rates[k]);
+      }
+    }
+  }
+  return 0;
+}
+
+function resolveRateServiceKey(service) {
+  if (service === 'yemen_north') return 'yemen_mobile_north';
+  if (service === 'yemen') return 'yemen_mobile';
+  if (service === 'yem4g') return 'yemen_4g';
+  if (service === 'post') return 'internet_telephone';
+  return 'yemen_mobile';
+}
 
 async function getAccessToken() {
   const now = Math.floor(Date.now() / 1000);
@@ -342,18 +409,21 @@ async function queryYemenMobileSolfa(mobile, serviceName = 'yemen') {
 }
 
 async function handleNetworkCardSms({ parsed, user, senderPhone, rawCode, token }) {
-  const price = Number(parsed.amount);
+  const basePrice = Number(parsed.amount);
+  const appConfig = await getAppConfigCached(token);
+  const rate = getRateForService(appConfig, 'local_networks', senderPhone);
+  const price = rate > 0 ? Math.round(basePrice * rate * 100) / 100 : basePrice;
   const prevBalance = Number(user.balance || 0);
   const transid = `${Date.now().toString().slice(-8)}${Math.floor(1000 + Math.random() * 9000)}`;
 
   const netDoc = await fsGetDoc(`users/${parsed.networkId}/local_networks/${parsed.networkId}`, token);
   const networkName = String(netDoc?.name || netDoc?.networkName || 'شبكة محلية');
   const netClasses = Array.isArray(netDoc?.classes) ? netDoc.classes : [];
-  const matchedClassObj = netClasses.find((cl) => Number(cl?.price ?? 0) === price);
-  const defaultClassName = String(matchedClassObj?.name || `فئة ${price}`);
+  const matchedClassObj = netClasses.find((cl) => Number(cl?.price ?? 0) === basePrice);
+  const defaultClassName = String(matchedClassObj?.name || `فئة ${basePrice}`);
   const matchingClassIds = new Set(
     netClasses
-      .filter((cl) => Number(cl?.price ?? 0) === price)
+      .filter((cl) => Number(cl?.price ?? 0) === basePrice)
       .map((cl) => String(cl?.id || cl?.name || '').trim())
       .filter(Boolean)
   );
@@ -402,7 +472,7 @@ async function handleNetworkCardSms({ parsed, user, senderPhone, rawCode, token 
     const isAvail = c.u !== true && c.isUsed !== true;
     if (!isAvail) return false;
     const cPrice = Number(c.p ?? c.price ?? 0);
-    if (cPrice === price) return true;
+    if (cPrice === basePrice) return true;
     const cCat = String(c.cat ?? c.categoryId ?? c.categoryName ?? '').trim();
     return cCat && matchingClassIds.has(cCat);
   });
@@ -619,14 +689,24 @@ export default async function handler(req, res) {
     }
 
     const baseAmount = parsed.amount;
-    const totalRequiredAmount = Math.round((baseAmount + liveSolfa) * 100) / 100;
+    const appConfig = await getAppConfigCached(token);
+    const rateKey = resolveRateServiceKey(parsed.service);
+    const rate = getRateForService(appConfig, rateKey, senderPhone);
+    const calculatedBase =
+      rate > 0 ? Math.round(baseAmount * rate * 100) / 100 : baseAmount;
+    const effectiveSolfa =
+      parsed.isNorth && rate > 0
+        ? Math.round(liveSolfa * rate * 100) / 100
+        : liveSolfa;
+    const totalRequiredAmount =
+      Math.round((calculatedBase + effectiveSolfa) * 100) / 100;
     const prevBalance = Number(user.balance || 0);
     const transid = `${Date.now().toString().slice(-8)}${Math.floor(1000 + Math.random() * 9000)}`;
 
     if (prevBalance < totalRequiredAmount || prevBalance <= 0) {
-      const msg = liveSolfa > 0
-        ? `عذراً، رصيدك الحالي (${prevBalance} ر.ي) غير كافٍ. المطلوب لتفعيل الباقة مع السلفة (${totalRequiredAmount} ر.ي = باقة ${baseAmount} + سلفة ${liveSolfa}).`
-        : `عذراً، رصيدك الحالي (${prevBalance} ر.ي) غير كافٍ لإتمام العملية بمبلغ ${baseAmount} ر.ي.`;
+      const msg = effectiveSolfa > 0
+        ? `عذراً، رصيدك الحالي (${prevBalance} ر.ي) غير كافٍ. المطلوب لتفعيل الباقة مع السلفة (${totalRequiredAmount} ر.ي = باقة ${calculatedBase} + سلفة ${effectiveSolfa}).`
+        : `عذراً، رصيدك الحالي (${prevBalance} ر.ي) غير كافٍ لإتمام العملية بمبلغ ${calculatedBase} ر.ي.`;
       await appendUserHistory(user.uid, {
         id: transid,
         t: `${parsed.label} (بدون نت)`,
@@ -765,7 +845,7 @@ export default async function handler(req, res) {
       r: txReadiness,
       readiness: txReadiness,
       ph: parsed.target,
-      solfaAmount: liveSolfa > 0 ? liveSolfa : null,
+      solfaAmount: effectiveSolfa > 0 ? effectiveSolfa : null,
       note: `${parsed.label} - ${itemCat} - ${parsed.target}`,
     }, token);
     await appendAdminOfflineLog({
@@ -786,12 +866,12 @@ export default async function handler(req, res) {
       await dispatchSmsViaAdmin({
         templateKey: 'telecom_payment',
         phone: senderPhone,
-        customMessage: `القحوم موبايل | طلبك قيد التنفيذ لمبلغ ${baseAmount} ريال للرقم ${parsed.target}. رصيدك الحالي: ${newBalance} ريال.`,
+        customMessage: `القحوم موبايل | طلبك قيد التنفيذ لمبلغ ${totalRequiredAmount} ريال للرقم ${parsed.target}. رصيدك الحالي: ${newBalance} ريال.`,
       }).catch(() => null);
     } else {
-      const successSms = liveSolfa > 0
-        ? `القحوم موبايل | تم تسديد باقة بمبلغ ${baseAmount} ريال + سلفة ${liveSolfa} ريال بنجاح\nتـ : ${parsed.target} رصيدك الحالي: ${newBalance} ريال.`
-        : `القحوم موبايل | تم تسديد مبلغ ${baseAmount} ريال بنجاح\nتـ : ${parsed.target} رصيدك الحالي: ${newBalance} ريال.`;
+      const successSms = effectiveSolfa > 0
+        ? `القحوم موبايل | تم تسديد باقة بمبلغ ${calculatedBase} ريال + سلفة ${effectiveSolfa} ريال بنجاح\nتـ : ${parsed.target} رصيدك الحالي: ${newBalance} ريال.`
+        : `القحوم موبايل | تم تسديد مبلغ ${totalRequiredAmount} ريال بنجاح\nتـ : ${parsed.target} رصيدك الحالي: ${newBalance} ريال.`;
       await dispatchSmsViaAdmin({
         templateKey: 'telecom_payment',
         phone: senderPhone,
