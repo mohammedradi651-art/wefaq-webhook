@@ -2,7 +2,7 @@
  * api/device-auth.js - إدارة إشعارات الدخول والتحقق من الأجهزة الجديدة عبر SMS
  *
  * الرابط على Vercel:
- * https://alqahoum2.vercel.app/api/device-auth
+ * https://wefaq2.vercel.app/api/device-auth
  */
 
 import crypto from 'crypto';
@@ -172,7 +172,7 @@ async function sendPrimaryLoginPush(accessToken, fcmToken, bodyText) {
   }
   const sendUrl = `https://fcm.googleapis.com/v1/projects/${FCM_CONFIG.projectId}/messages:send`;
   const tag = `alqahoum_login_${Date.now()}`;
-  const title = 'تطبيق القحوم';
+  const title = 'تطبيق وفاق';
 
   const res = await fetch(sendUrl, {
     method: 'POST',
@@ -190,7 +190,7 @@ async function sendPrimaryLoginPush(accessToken, fcmToken, bodyText) {
         android: {
           priority: 'HIGH',
           notification: {
-            channel_id: 'alqahoum_notifications_channel',
+            channel_id: 'wefaq_notifications_channel',
             tag,
             icon: 'ic_notification',
             sound: 'default',

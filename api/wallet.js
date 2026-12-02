@@ -3,7 +3,7 @@
  * يتم التحقق من هوية العميل عبر Firebase ID Token وتنفيذ العمليات ذرياً عبر Firestore REST API
  *
  * الرابط على Vercel:
- * https://alqahoum2.vercel.app/api/wallet
+ * https://wefaq2.vercel.app/api/wallet
  */
 
 import crypto from 'crypto';

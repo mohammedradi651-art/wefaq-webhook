@@ -932,7 +932,7 @@ export default async function handler(req, res) {
       service: parsed.service,
       mobile: parsed.target,
       transid,
-      backurl: `https://alqahoum2.vercel.app/api/webhook?userId=${user.uid}&uid=${user.uid}&transid=${transid}`,
+      backurl: `https://wefaq2.vercel.app/api/webhook?userId=${user.uid}&uid=${user.uid}&transid=${transid}`,
     };
 
     if (parsed.service === 'yemen' || parsed.service === 'yemen_north') {
@@ -1060,12 +1060,12 @@ export default async function handler(req, res) {
       await dispatchSmsViaAdmin({
         templateKey: 'telecom_payment',
         phone: senderPhone,
-        customMessage: `القحوم موبايل | طلبك قيد التنفيذ لمبلغ ${totalRequiredAmount} ريال للرقم ${parsed.target}. رصيدك الحالي: ${newBalance} ريال.`,
+        customMessage: `وفاق موبايل | طلبك قيد التنفيذ لمبلغ ${totalRequiredAmount} ريال للرقم ${parsed.target}. رصيدك الحالي: ${newBalance} ريال.`,
       }).catch(() => null);
     } else {
       const successSms = effectiveSolfa > 0
-        ? `القحوم موبايل | تم تسديد باقة بمبلغ ${calculatedBase} ريال + سلفة ${effectiveSolfa} ريال بنجاح\nتـ : ${parsed.target} رصيدك الحالي: ${newBalance} ريال.`
-        : `القحوم موبايل | تم تسديد مبلغ ${totalRequiredAmount} ريال بنجاح\nتـ : ${parsed.target} رصيدك الحالي: ${newBalance} ريال.`;
+        ? `وفاق موبايل | تم تسديد باقة بمبلغ ${calculatedBase} ريال + سلفة ${effectiveSolfa} ريال بنجاح\nتـ : ${parsed.target} رصيدك الحالي: ${newBalance} ريال.`
+        : `وفاق موبايل | تم تسديد مبلغ ${totalRequiredAmount} ريال بنجاح\nتـ : ${parsed.target} رصيدك الحالي: ${newBalance} ريال.`;
       await dispatchSmsViaAdmin({
         templateKey: 'telecom_payment',
         phone: senderPhone,

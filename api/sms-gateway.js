@@ -40,7 +40,7 @@ export const DEFAULT_SMS_TEMPLATES = {
   telecom_payment: {
     enabled: true,
     label: 'تسديدات الاتصالات (عند التفعيل بالرسائل)',
-    text: 'القحوم موبايل | تم تسديد مبلغ {amount} ريال بنجاح\nتـ : {phone} رصيدك الحالي: {balance} ريال.',
+    text: 'وفاق موبايل | تم تسديد مبلغ {amount} ريال بنجاح\nتـ : {phone} رصيدك الحالي: {balance} ريال.',
   },
   transfer_sender: {
     enabled: true,
@@ -60,7 +60,7 @@ export const DEFAULT_SMS_TEMPLATES = {
   admin_credit: {
     enabled: true,
     label: 'إضافة رصيد من لوحة التحكم',
-    text: 'القحوم موبايل | تم إيداع مبلغ {amount} ريال يمني إلى حسابكم بواسطة الإدارة، رصيدكم الحالي: {balance} ريال.',
+    text: 'وفاق موبايل | تم إيداع مبلغ {amount} ريال يمني إلى حسابكم بواسطة الإدارة، رصيدكم الحالي: {balance} ريال.',
   },
   deposit_approved: {
     enabled: true,

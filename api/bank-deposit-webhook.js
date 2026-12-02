@@ -234,7 +234,7 @@ async function sendFcmToCustomer(fcmToken, { title, body, type = 'deposit_approv
         android: {
           priority: 'HIGH',
           notification: {
-            channel_id: 'alqahoum_notifications_channel',
+            channel_id: 'wefaq_notifications_channel',
             icon: 'ic_notification',
             sound: 'default',
             notification_priority: 'PRIORITY_MAX',

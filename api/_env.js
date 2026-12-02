@@ -7,7 +7,7 @@ function requireEnv(name) {
 }
 
 export function getFirebaseConfig() {
-  const projectId = process.env.FIREBASE_PROJECT_ID || 'al-qahoum';
+  const projectId = process.env.FIREBASE_PROJECT_ID || 'wafaq-40a74';
   return {
     projectId,
     apiKey: process.env.FIREBASE_WEB_API_KEY || '',
@@ -17,7 +17,7 @@ export function getFirebaseConfig() {
 }
 
 export function getFcmConfig() {
-  const projectId = process.env.FIREBASE_PROJECT_ID || 'al-qahoum';
+  const projectId = process.env.FIREBASE_PROJECT_ID || 'wafaq-40a74';
   const rawKey = requireEnv('FIREBASE_PRIVATE_KEY');
   return {
     projectId,

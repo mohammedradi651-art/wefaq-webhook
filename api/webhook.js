@@ -1,9 +1,9 @@
 /**
  * api/webhook.js - سيرفر استقبال إشعارات وتحديثات العمليات من ستار موبايل
- * خاص بنظام وتطبيق القحوم للسداد الإلكتروني
+ * خاص بنظام وتطبيق وفاق للسداد الإلكتروني
  * 
  * الرابط على Vercel:
- * https://alqahoum2.vercel.app/api/webhook
+ * https://wefaq2.vercel.app/api/webhook
  */
 
 import crypto from 'crypto';
@@ -82,7 +82,7 @@ async function sendFcmPushToUser(fcmToken, { title, body, transid, type = 'opera
         android: {
           priority: 'HIGH',
           notification: {
-            channel_id: 'alqahoum_notifications_channel',
+            channel_id: 'wefaq_notifications_channel',
             tag: tag,
             icon: 'ic_notification',
             sound: 'default',
@@ -246,7 +246,7 @@ async function sendFcmPushToAllUsers({ title, body }) {
         android: {
           priority: 'HIGH',
           notification: {
-            channel_id: 'alqahoum_notifications_channel',
+            channel_id: 'wefaq_notifications_channel',
             tag: tag,
             icon: 'ic_notification',
             sound: 'default',
@@ -456,7 +456,7 @@ async function findUserByTransaction(transid, mobile) {
 function parseTxCreatedAtMs(item) {
   const raw = String(item?.d || item?.createdAt || '').trim();
   if (!raw) return 0;
-  // تطبيق القحوم يحفظ d بصيغة ISO محلية بدون منطقة زمنية (توقيت اليمن +03:00)
+  // تطبيق وفاق يحفظ d بصيغة ISO محلية بدون منطقة زمنية (توقيت اليمن +03:00)
   const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
   const normalized = (!hasTimezone && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(raw))
     ? `${raw}+03:00`
@@ -741,7 +741,7 @@ export default async function handler(req, res) {
 
       // Resolve UID via email lookup if UID is missing
       if (!resolvedUid && (targetEmailInput || targetPhoneInput)) {
-        const lookupEmail = targetEmailInput || `${targetPhoneInput}@alqahoum.com`;
+        const lookupEmail = targetEmailInput || `${targetPhoneInput}@wefaq.com`;
         const lookupRes = await fetch(`https://identitytoolkit.googleapis.com/v1/projects/${FIREBASE_CONFIG.projectId}/accounts:lookup`, {
           method: 'POST',
           headers: {
@@ -780,7 +780,7 @@ export default async function handler(req, res) {
 
       // Fallback: if passed Firestore UID didn't match Auth localId, look up by email
       if (!result.ok && (targetEmailInput || targetPhoneInput)) {
-        const fallbackEmail = targetEmailInput || `${targetPhoneInput}@alqahoum.com`;
+        const fallbackEmail = targetEmailInput || `${targetPhoneInput}@wefaq.com`;
         const lookupRes = await fetch(`https://identitytoolkit.googleapis.com/v1/projects/${FIREBASE_CONFIG.projectId}/accounts:lookup`, {
           method: 'POST',
           headers: {
