@@ -296,9 +296,9 @@ export default async function handler(req, res) {
       const ok = await sendFcm(accessToken, fcmToken, title, body);
       if (ok) sentCount++;
 
-      // حفظ الإشعار في إشعارات العميل الشخصية أيضاً
+      // حفظ الإشعار في مصفوفة الإشعارات الموحدة للعميل
       try {
-        const pUrl = `${FIREBASE_CONFIG.baseUrl}/users/${uid}/notifications/personal`;
+        const pUrl = `${FIREBASE_CONFIG.baseUrl}/users/${uid}/notifications/${uid}`;
         const pRes = await fetch(pUrl, {
           headers: { Authorization: `Bearer ${accessToken}` }
         });
@@ -314,9 +314,10 @@ export default async function handler(req, res) {
           body,
           type: 'daily_commission',
           createdAt: new Date(Date.now() + 3 * 3600 * 1000).toISOString(),
-          read: false
+          isRead: false
         };
-        const updatedNotifs = [newNotif, ...existingNotifs].slice(0, 40);
+        const updatedNotifs = [newNotif, ...existingNotifs].slice(0, 35);
+        const unreadCount = updatedNotifs.filter((n) => n?.isRead !== true).length;
         await fetch(pUrl, {
           method: 'PATCH',
           headers: {
@@ -324,7 +325,12 @@ export default async function handler(req, res) {
             'Content-Type': 'application/json'
           },
           body: JSON.stringify({
-            fields: { notifications: toFsValue(updatedNotifs) }
+            fields: {
+              userId: toFsValue(uid),
+              notifications: toFsValue(updatedNotifs),
+              unreadCount: toFsValue(unreadCount),
+              updatedAt: toFsValue(new Date().toISOString())
+            }
           })
         });
       } catch (_) {}
