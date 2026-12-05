@@ -236,12 +236,25 @@ async function handleNotifyLogin(uid, body) {
   );
 
   try {
-    await createDoc(accessToken, `users/${uid}/notifications`, {
+    const notifDocPath = `users/${uid}/notifications/${uid}`;
+    const existing = await getDoc(accessToken, notifDocPath);
+    const existingList = Array.isArray(existing?.notifications)
+      ? existing.notifications
+      : [];
+    const notification = {
+      id: `n_${Date.now()}`,
       title: 'تنبيه دخول للحساب',
       body: alertBody,
       type: 'security_login_alert',
       isRead: false,
-      createdAt: new Date(),
+      createdAt: new Date().toISOString(),
+    };
+    const updatedList = [notification, ...existingList].slice(0, 35);
+    await patchDoc(accessToken, notifDocPath, {
+      userId: uid,
+      notifications: updatedList,
+      unreadCount: updatedList.filter((item) => item.isRead !== true).length,
+      updatedAt: new Date(),
     });
   } catch (_) {}
 
